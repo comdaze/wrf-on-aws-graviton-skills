@@ -80,8 +80,13 @@ preflight() {
         # probe one archive with GetObject only: ParallelCluster S3Access grants no s3:ListBucket
         local probe
         probe=$(awk '$1 !~ /^#/ && NF >= 2 && $2 ~ /^openmpi-/ {print $2; exit}' "${HPC_BUILDER_DIR}/modules/sources.lock")
-        aws s3 cp --only-show-errors --region "${AWS_REGION}" "${HPC_SRC_S3%/}/${probe}" - 2>/dev/null | head -c 1 | grep -q . ||
-            die "cannot read ${HPC_SRC_S3%/}/${probe}; the instance role needs s3:GetObject on ${HPC_SRC_S3}"
+        local s3path=${HPC_SRC_S3#s3://} bucket key
+        s3path=${s3path%/}
+        bucket=${s3path%%/*}
+        key=${s3path#"${bucket}"}; key=${key#/}; key=${key:+${key}/}${probe}
+        # HeadObject is authorised by s3:GetObject
+        aws s3api head-object --region "${AWS_REGION}" --bucket "${bucket}" --key "${key}" >/dev/null 2>&1 ||
+            die "cannot read s3://${bucket}/${key}; the instance role needs s3:GetObject on ${HPC_SRC_S3}"
     fi
     case "${HPC_OPT_PROFILE}" in ieee|fast) ;; *) die "HPC_OPT_PROFILE must be ieee or fast" ;; esac
     local free_gb
