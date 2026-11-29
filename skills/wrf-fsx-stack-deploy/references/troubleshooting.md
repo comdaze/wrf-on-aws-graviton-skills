@@ -18,10 +18,12 @@
 | 以 root 跑 mpirun 失败 | 用普通用户；`wrf_verify.sh` 检测到 root 会自动允许并给 WARN |
 | 重启后 `/fsx` 不见了 | FSx 没写进 fstab：`node-bootstrap.sh --fsx-dns ... --mountname ...`，集群节点用 ParallelCluster SharedStorage |
 | `wrf_verify.sh` 报 CPU 不兼容 | 栈按更新一代的 Graviton 编译，在当前节点上不能运行，用 `HPC_CPU_TARGET` 重编 |
+| `no sha256 pinned for <包名> in modules/sources.lock` | 选了 `sources.lock` 里没有的版本。把该包的 SHA256 登记进去（改 aws-hpc-builder 后用 `tools/sync-builder.sh` 同步），或在确认来源可信后设 `HPC_ALLOW_UNPINNED_SOURCES=1` |
+| `checksum mismatch for <包名>` | 下载或缓存里的包与登记的 SHA256 不一致，已被删除；检查缓存来源后重新运行 `start` |
 
 ## 中国区下载
 - 直连 GitHub 和 Arm 官网只有 20–60 KB/s，2 GB 的编译器包要几个小时。
-- 在海外 EC2 或本机运行 fork 里的 `scripts/fetch_sources.sh --with-compiler --upload`，再用 `HPC_SRC_S3` 编译。
+- 在海外 EC2 或本机运行 `builder/scripts/fetch_sources.sh --with-compiler --upload`，再用 `HPC_SRC_S3` 编译。
 - WRF 必须用 release 附件（带 Noah-MP），GitHub 按 tag 自动打包的 tarball 校验值不同，会被拒绝。
 
 ## 不要做的事

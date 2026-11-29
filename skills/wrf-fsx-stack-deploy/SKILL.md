@@ -3,8 +3,8 @@ name: wrf-fsx-stack-deploy
 description: >-
   Build and verify a shared WRF 4.6 stack (Arm compiler, Open MPI with EFA, HDF5, NetCDF,
   WRF, WPS, WRFDA, OBSGRID) on Amazon FSx for Lustre for AWS ParallelCluster clusters of
-  AWS Graviton4 (c8g) nodes running Amazon Linux 2023, with aws-hpc-builder, including AWS
-  China regions. Every node only mounts FSx at /fsx and sources /fsx/scripts/env.sh.
+  AWS Graviton4 (c8g) nodes running Amazon Linux 2023, with the bundled build engine (the
+  WRF part of aws-hpc-builder), including AWS China regions. Every node only mounts FSx at /fsx and sources /fsx/scripts/env.sh.
   Use for WRF compilation or deployment on Graviton, WRF on FSx, aws-hpc-builder,
   hpc_build.sh, 存算分离, WRF 编译, WRF 部署, or acceptance checks of a WRF stack on a node.
   Not for x86, Amazon Linux 2, or stacks on local disks.
@@ -14,7 +14,7 @@ compatibility: >-
   FSx for Lustre 2.15 file system, and a Graviton4 node with the ParallelCluster AL2023
   arm64 AMI where a sudo-capable regular user (ec2-user) runs the build.
 metadata:
-  version: "2.0.0"
+  version: "2.1.0"
   default-wrf-version: "4.6.0"
 ---
 
@@ -22,7 +22,7 @@ metadata:
 
 ## 范围
 - 只针对：Graviton4（c8g）、ParallelCluster 官方 AL2023 arm64 AMI、FSx for Lustre 2.15 挂在 `/fsx`。
-- 编译引擎是 aws-hpc-builder 的 fork（`hpc_build.sh`），固定 commit 使用，见本仓库 `docs/hpc-builder.md`。
+- 编译引擎随 skill 提供，在 `builder/`（aws-hpc-builder 中 WRF 栈用到的部分），不需要另外下载 aws-hpc-builder。来源 commit 和更新方法见 `builder/README.md`。
 - 编译器、MPI、依赖库和程序全部装在 `/fsx/aarch64/` 下，节点本地不装任何东西。
 - 集群本身由 `wrf-pcluster-deploy` skill 负责；跑算例由 `wrf-run` skill 负责。
 
@@ -34,7 +34,6 @@ metadata:
 | `AWS_PROFILE` / `AWS_REGION` | 是 | 目标账号和区域；中国区是 aws-cn 分区 |
 | FSx | 是 | 已有 FSx 的 ID，或者请用户确认新建（见 `references/fsx.md`） |
 | 编译位置 | 是 | 独立编译机，或集群某个队列的计算节点（见第 3 步） |
-| `HPC_BUILDER_REF` | 是 | aws-hpc-builder fork 的 commit |
 | `HPC_SRC_S3` | 中国区必填 | 源码缓存的 S3 前缀 |
 | `HPC_OPT_PROFILE` | 否 | 默认 `ieee`；`fast` 快约 3.5%，但作业必须 `ulimit -s unlimited` |
 
@@ -67,20 +66,21 @@ metadata:
 
 计算节点在私有子网时，需要 NAT 或 S3 网关终端节点才能访问 S3 源码缓存。
 
-### 4. 准备编译引擎和源码
-- 把 fork 放到 FSx 上，例如 `/fsx/src/aws-hpc-builder`，检出 `HPC_BUILDER_REF`。中国区访问 GitHub 慢时，在海外用 `git bundle create` 打包，经 S3 传过去再 `git clone`。
-- 中国区：在海外机器上用 fork 里的 `scripts/fetch_sources.sh --with-compiler --upload`（`S3_URI=s3://<bucket>/<prefix>`）准备源码缓存；所有包按 `modules/sources.lock` 校验 SHA256。
-- 编译节点的实例角色需要该前缀的 `s3:GetObject` 和 `s3:ListBucket`。
+### 4. 准备 skill 和源码
+- 把整个 skill 目录（含 `builder/`）放到 FSx 上，例如 `/fsx/src/wrf-fsx-stack-deploy`。中国区访问 GitHub 慢时，打成 tar 包经 S3 传过去。
+- 中国区：在海外机器上运行 `builder/scripts/fetch_sources.sh --with-compiler --upload`（`S3_URI=s3://<bucket>/<prefix>`）准备源码缓存。
+- 每个源码包解压前按 `builder/modules/sources.lock` 校验 SHA256；没有登记的包（例如改了版本）会直接报错，确需使用时设 `HPC_ALLOW_UNPINNED_SOURCES=1` 并告诉用户。
+- 编译节点的实例角色只需要该前缀的 `s3:GetObject`（按 `sources.lock` 逐个下载，不需要 `s3:ListBucket`；ParallelCluster 的 `S3Access` 就是这样授权的）。
 
 ### 5. 编译
 以 ec2-user 运行（不能用 root：ACfL 安装器用 root 会注册 RPM，覆盖其他安装）：
 ```bash
-export HPC_BUILDER_DIR=/fsx/src/aws-hpc-builder HPC_BUILDER_REF=<commit>
 export HPC_SRC_S3=s3://<bucket>/<prefix> AWS_REGION=<region>   # 中国区
 scripts/build-wrf-stack.sh start      # 后台：wrf → wps → wrfda → obsgrid，然后自动验收
 scripts/build-wrf-stack.sh status     # 阶段、最近日志
 ```
-- 实测耗时（c8g.16xlarge）：编译器、Open MPI、依赖库和 WRF 约 32–40 分钟，WPS 1 分钟，WRFDA 约 11 分钟，OBSGRID 11 秒。
+- 编译目录默认在节点本地 `/var/tmp/wrf-stack-build`（`HPC_BUILD_WORKDIR`），只有安装目录在 FSx 上；在 FSx 上编译慢约 3 倍。
+- 实测耗时（c8g.16xlarge）：编译器、Open MPI、依赖库和 WRF 约 28–40 分钟，WPS 1 分钟，WRFDA 约 12 分钟，OBSGRID 约 20 秒。
 - 失败时 stage 为 `failed-<模块>`，按 `status` 打印的日志找第一处错误，修复后重新 `start`，已完成的模块会跳过。常见问题见 `references/troubleshooting.md`。
 
 ### 6. 验收
@@ -90,7 +90,7 @@ scripts/build-wrf-stack.sh status     # 阶段、最近日志
 
 ## 交付和汇报
 - 用户使用方式：`source /fsx/scripts/env.sh 0 0`，WRF 在 `/fsx/aarch64/armgcc/openmpi/WRF-4.6.0`，WPS 在其下 `WPS-4.6.0`，WRFDA 在 `/fsx/aarch64/armgcc/openmpi/WRFDA-4.6.0`。
-- 汇报：fork commit、编译选项（`HPC_CPU_TARGET`、`HPC_OPT_PROFILE`）、验收报告路径和 PASS/FAIL、仍在计费的资源。
+- 汇报：builder 来源 commit（`builder/SOURCE`，编译日志第一行也有）、编译选项（`HPC_CPU_TARGET`、`HPC_OPT_PROFILE`）、验收报告路径和 PASS/FAIL、仍在计费的资源。
 
 ## 参考文件
 - `references/sizing.md`：机型、EFA、FSx、编译选项

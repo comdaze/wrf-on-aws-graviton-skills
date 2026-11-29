@@ -16,16 +16,18 @@
 
 | 目录 | 内容 | 状态 |
 |--|--|--|
-| `skills/wrf-fsx-stack-deploy/` | 用 aws-hpc-builder 把编译器、MPI、依赖库和 WRF/WPS/WRFDA/OBSGRID 编到 FSx 上并验收 | 编译 wrapper 在 c8g.16xlarge + FSx 上实测 |
-| `skills/wrf-pcluster-deploy/` | 按业务类型选队列，生成 ParallelCluster 配置，干跑校验，建集群，集群和 EFA 验收 | 配置生成和 `pcluster --dryrun` 已在宁夏验证；未实际建集群 |
-| `skills/wrf-run/` | 准备公开数据，用 Slurm 跑 Matthew 和 CONUS 12 km，测速度和扩展性，比较精度 | Matthew 全流程在单节点（无 Slurm）实测；Slurm 和多节点未测 |
+| `skills/wrf-fsx-stack-deploy/` | 把编译器、MPI、依赖库和 WRF/WPS/WRFDA/OBSGRID 编到 FSx 上并验收；编译引擎在其 `builder/` 下 | 在 c8g.16xlarge + FSx 和集群计算节点上实测 |
+| `skills/wrf-pcluster-deploy/` | 按业务类型选队列，生成 ParallelCluster 配置，干跑校验，建集群，集群和 EFA 验收 | 已在宁夏实际建集群：`small` 队列验收全部通过；`c8g.24xlarge` EFA 队列上 CONUS 96 rank 卡住，排查中 |
+| `skills/wrf-run/` | 准备公开数据，用 Slurm 跑 Matthew 和 CONUS 12 km，测速度和扩展性，比较精度 | Matthew 和 CONUS 12 km 在 `small` 队列经 Slurm 实测；EFA 队列和多节点未通过 |
 | `iam/` | InfraForge 部署机的最小权限角色：策略、生成和切换脚本 | `plan` 已在测试账号验证；`create`/`attach` 未实际运行 |
 | `benchmarks/` | Hurricane Matthew 和 NCAR CONUS 12 km 的精度、速度对比结果和工具 | 已完成两轮 |
-| `docs/hpc-builder.md` | 依赖的 aws-hpc-builder 版本，以及提给上游的改动 | — |
+| `docs/hpc-builder.md` | 内置编译引擎与 aws-hpc-builder 的关系，以及提给上游的改动 | — |
+| `tools/sync-builder.sh` | 从 aws-hpc-builder 检出目录刷新 `builder/` | — |
 
 三个 skill 的顺序：集群部署 → 在集群上编译软件栈 → 跑算例。还没有集群时，可以先用独立编译机把栈编到 FSx 上。
 
 ## 依赖
 
-编译引擎是 aws-hpc-builder（`hpc_build.sh`）的 fork，固定在某个 commit 上使用，见 `docs/hpc-builder.md`。
-本项目不复制编译代码，只放 WRF 相关的部署、运行、验收和权限内容。
+本项目独立运行，不需要另外下载 aws-hpc-builder。编译引擎是 aws-hpc-builder（`hpc_build.sh`）中 WRF 栈用到的
+部分，放在 `skills/wrf-fsx-stack-deploy/builder/`，与来源逐字节相同；来源 commit 见其中的 `SOURCE`，
+与上游的关系见 `docs/hpc-builder.md`。

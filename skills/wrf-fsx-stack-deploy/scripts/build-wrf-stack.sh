@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build the WRF stack (Arm compiler, Open MPI, HDF5/NetCDF/PnetCDF, WRF, WPS, WRFDA, OBSGRID)
-# onto FSx for Lustre with aws-hpc-builder, in the background, then run its acceptance check.
+# onto FSx for Lustre with the bundled builder (../builder, the WRF part of aws-hpc-builder),
+# in the background, then run its acceptance check.
 #
 #   build-wrf-stack.sh start    check prerequisites and start the build in the background
 #   build-wrf-stack.sh run      same, in the foreground (for sbatch on a compute node)
@@ -9,12 +10,11 @@
 #
 # Run as a regular user with sudo rights (for example ec2-user), on a Graviton node that has
 # FSx for Lustre mounted at /fsx: a standalone build instance, or a compute node of the queue
-# the stack is built for (sbatch, see SKILL.md). Rerunning start resumes: aws-hpc-builder skips
+# the stack is built for (sbatch, see SKILL.md). Rerunning start resumes: the builder skips
 # modules that are already recorded in ${PREFIX}/aarch64/.world.
 #
 # Environment:
-#   HPC_BUILDER_DIR   checkout of the aws-hpc-builder fork (required)
-#   HPC_BUILDER_REF   expected commit of that checkout (optional, checked when it is a git repo)
+#   HPC_BUILDER_DIR   builder directory, default ../builder next to this script
 #   PREFIX            install prefix, must be on FSx for Lustre (default /fsx)
 #   HPC_SRC_S3        s3:// source cache (China regions); needs AWS_REGION and S3 read access
 #   HPC_SRC_CACHE     local or FSx directory with the source archives instead of HPC_SRC_S3
@@ -25,8 +25,8 @@
 #   OBSGRID_VERSION   OBSGRID commit, default the one pinned in the builder
 #   MODULES           default "wrf wps wrfda obsgrid"
 #   HPC_BUILD_WORKDIR node-local directory for the build tree (default /var/tmp/wrf-stack-build).
-#                     The builder checkout is copied there, so compiling does not hit FSx for every
-#                     small file; only PREFIX is on FSx. Set it empty to build inside the checkout.
+#                     The builder is copied there, so compiling does not hit FSx for every small
+#                     file; only PREFIX is on FSx. Set it empty to build inside HPC_BUILDER_DIR.
 set -Eeuo pipefail
 
 CMD=${1:-}
@@ -43,6 +43,7 @@ WRFDA_VERSION=${WRFDA_VERSION:-4.6.0}
 OBSGRID_VERSION=${OBSGRID_VERSION:-}
 MODULES=${MODULES:-wrf wps wrfda obsgrid}
 HPC_BUILD_WORKDIR=${HPC_BUILD_WORKDIR-/var/tmp/wrf-stack-build}
+HPC_BUILDER_DIR=${HPC_BUILDER_DIR:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../builder" 2>/dev/null && pwd)}
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 ts() { TZ=${TZ:-Asia/Shanghai} date '+%F %T %Z'; }
@@ -54,7 +55,7 @@ running_pid() {
     return 0
 }
 
-# newest hpc_build log: the copy mirrored to FSx when building in a local work dir, else the checkout's
+# newest hpc_build log: the copy mirrored to FSx when building in a local work dir, else the builder's
 builder_log() { ls -t "${LOG_DIR}"/hpc_build-*.log "${HPC_BUILDER_DIR:-/nonexistent}"/hpc_build/.hpc_build-*.log 2>/dev/null | head -n1; }
 
 preflight() {
@@ -65,19 +66,18 @@ preflight() {
     local base=${PREFIX}
     while [[ ! -e "${base}" && "${base}" != / ]]; do base=$(dirname "${base}"); done
     findmnt -n -t lustre -T "${base}" >/dev/null 2>&1 || die "${PREFIX} is not on FSx for Lustre; mount FSx at /fsx first"
-    [[ -n "${HPC_BUILDER_DIR:-}" && -x "${HPC_BUILDER_DIR}/hpc_build.sh" ]] || die "set HPC_BUILDER_DIR to the aws-hpc-builder checkout"
+    [[ -n "${HPC_BUILDER_DIR:-}" && -x "${HPC_BUILDER_DIR}/hpc_build.sh" ]] ||
+        die "builder not found (expected ../builder/hpc_build.sh next to this script, or set HPC_BUILDER_DIR)"
     local f
     for f in modules/obsgrid.sh modules/sources.lock scripts/wrf_verify.sh scripts/wrf_common.sh; do
-        [[ -e "${HPC_BUILDER_DIR}/${f}" ]] || die "${HPC_BUILDER_DIR} lacks ${f}; it is not the aws-hpc-builder fork this skill needs"
+        [[ -e "${HPC_BUILDER_DIR}/${f}" ]] || die "${HPC_BUILDER_DIR} lacks ${f}; it is not the builder this skill needs"
     done
+    # record what is built: the builder's source commit and, in a git checkout, the project commit
+    BUILDER_COMMIT="builder=$(awk '$1 == "commit:" {print substr($2, 1, 12)}' "${HPC_BUILDER_DIR}/SOURCE" 2>/dev/null)"
     if git -C "${HPC_BUILDER_DIR}" rev-parse HEAD >/dev/null 2>&1; then
-        BUILDER_COMMIT=$(git -C "${HPC_BUILDER_DIR}" rev-parse HEAD)
-        if [[ -n "${HPC_BUILDER_REF:-}" && "${BUILDER_COMMIT}" != "${HPC_BUILDER_REF}"* ]]; then
-            die "${HPC_BUILDER_DIR} is at ${BUILDER_COMMIT}, expected ${HPC_BUILDER_REF}"
-        fi
-        git -C "${HPC_BUILDER_DIR}" diff --quiet || die "${HPC_BUILDER_DIR} has local changes; build from a clean checkout"
-    else
-        BUILDER_COMMIT=unknown
+        [[ -z "$(git -C "${HPC_BUILDER_DIR}" status --porcelain -- .)" ]] ||
+            die "${HPC_BUILDER_DIR} has local changes; change aws-hpc-builder and run tools/sync-builder.sh instead"
+        BUILDER_COMMIT="${BUILDER_COMMIT} project=$(git -C "${HPC_BUILDER_DIR}" rev-parse --short=12 HEAD)"
     fi
     if [[ -n "${HPC_SRC_S3:-}" ]]; then
         [[ -n "${AWS_REGION:-}" ]] || die "HPC_SRC_S3 needs AWS_REGION"
@@ -102,10 +102,10 @@ preflight() {
 run_build() {   # runs in the background
     exec >> "${RUN_LOG}" 2>&1
     local m version rc
-    echo "[$(ts)] start prefix=${PREFIX} builder=${HPC_BUILDER_DIR} commit=${BUILDER_COMMIT} cpu=${HPC_CPU_TARGET} profile=${HPC_OPT_PROFILE} modules=${MODULES} workdir=${HPC_BUILD_WORKDIR:-checkout}"
+    echo "[$(ts)] start prefix=${PREFIX} builder=${HPC_BUILDER_DIR} commit=${BUILDER_COMMIT} cpu=${HPC_CPU_TARGET} profile=${HPC_OPT_PROFILE} modules=${MODULES} workdir=${HPC_BUILD_WORKDIR:-builder-dir}"
     local mirror_pid=
     if [[ -n "${HPC_BUILD_WORKDIR}" ]]; then
-        local work="${HPC_BUILD_WORKDIR}/aws-hpc-builder"
+        local work="${HPC_BUILD_WORKDIR}/builder"
         rm -rf "${work}" && mkdir -p "${work}"
         tar -C "${HPC_BUILDER_DIR}" --exclude=./hpc_build --exclude=./.git -cf - . | tar -C "${work}" -xf -
         cd "${work}"
@@ -143,7 +143,9 @@ run_build() {   # runs in the background
         fi
     done
     echo verifying > "${STAGE_FILE}"
-    local report="${LOG_DIR}/wrf-verify-$(id -un)-$(date -u +%Y%m%dT%H%M%SZ).log"
+    local report
+    # created exclusively, so a file planted under the same name in the shared log dir is not reused
+    report=$(mktemp --suffix=.log "${LOG_DIR}/wrf-verify-$(id -un)-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")
     if PREFIX="${PREFIX}" REPORT="${report}" "${PREFIX}/scripts/wrf_verify.sh" > /dev/null 2>&1; then
         echo done > "${STAGE_FILE}"
     else
@@ -157,7 +159,6 @@ case "${CMD}" in
         preflight
         sudo install -d -m 1777 "${LOG_DIR}"
         [[ -z "$(running_pid)" ]] || die "a build is already running (pid $(running_pid)); see: $0 status"
-        BUILDER_COMMIT=${BUILDER_COMMIT:-unknown}
         export PREFIX HPC_BUILDER_DIR BUILDER_COMMIT WRF_VERSION WPS_VERSION WRFDA_VERSION OBSGRID_VERSION MODULES HPC_BUILD_WORKDIR
         echo starting > "${STAGE_FILE}"
         nohup setsid bash -c "$(declare -f ts builder_log run_build); RUN_LOG='${RUN_LOG}' STAGE_FILE='${STAGE_FILE}' LOG_DIR='${LOG_DIR}' run_build" \

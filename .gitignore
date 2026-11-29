@@ -1,0 +1,3 @@
+# hpc_build.sh work dir when HPC_BUILD_WORKDIR is empty
+skills/wrf-fsx-stack-deploy/builder/hpc_build/
+.security-agent/

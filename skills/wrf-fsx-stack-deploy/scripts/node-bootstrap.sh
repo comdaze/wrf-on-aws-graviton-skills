@@ -1,5 +1,5 @@
 #!/bin/bash
-# Node setup for a WRF stack shared from FSx for Lustre (built by aws-hpc-builder under PREFIX).
+# Node setup for a WRF stack shared from FSx for Lustre (built by build-wrf-stack.sh under PREFIX).
 # Use it as the ParallelCluster CustomActions.OnNodeConfigured script of the head node and the
 # compute queues, or run it once with sudo on a standalone node. It installs only the few
 # runtime packages the stack uses, never updates the OS, and does not fail the node when the

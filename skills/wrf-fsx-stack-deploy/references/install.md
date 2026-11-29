@@ -5,6 +5,7 @@
 wrf-fsx-stack-deploy/
 ├── SKILL.md
 ├── scripts/
+├── builder/        # 编译引擎，必须和 scripts/ 放在一起
 └── references/
 ```
 目录名必须和 SKILL.md 里的 `name` 一致，都是 `wrf-fsx-stack-deploy`。

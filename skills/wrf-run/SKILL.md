@@ -10,8 +10,8 @@ description: >-
   writing sbatch scripts for WRF on ParallelCluster. Not for building the stack.
 license: MIT-0
 compatibility: >-
-  Needs a ParallelCluster cluster with Slurm and the WRF stack built by aws-hpc-builder under
-  /fsx (wrf-fsx-stack-deploy skill), plus S3 read access on the nodes for staged data in
+  Needs a ParallelCluster cluster with Slurm and the WRF stack built under /fsx by the
+  wrf-fsx-stack-deploy skill, plus S3 read access on the nodes for staged data in
   China regions.
 metadata:
   version: "1.0.0"
