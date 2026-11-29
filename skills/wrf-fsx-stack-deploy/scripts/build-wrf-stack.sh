@@ -24,6 +24,9 @@
 #   WRF_VERSION, WPS_VERSION, WRFDA_VERSION   default 4.6.0
 #   OBSGRID_VERSION   OBSGRID commit, default the one pinned in the builder
 #   MODULES           default "wrf wps wrfda obsgrid"
+#   HPC_BUILD_WORKDIR node-local directory for the build tree (default /var/tmp/wrf-stack-build).
+#                     The builder checkout is copied there, so compiling does not hit FSx for every
+#                     small file; only PREFIX is on FSx. Set it empty to build inside the checkout.
 set -Eeuo pipefail
 
 CMD=${1:-}
@@ -39,6 +42,7 @@ WPS_VERSION=${WPS_VERSION:-4.6.0}
 WRFDA_VERSION=${WRFDA_VERSION:-4.6.0}
 OBSGRID_VERSION=${OBSGRID_VERSION:-}
 MODULES=${MODULES:-wrf wps wrfda obsgrid}
+HPC_BUILD_WORKDIR=${HPC_BUILD_WORKDIR-/var/tmp/wrf-stack-build}
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 ts() { TZ=${TZ:-Asia/Shanghai} date '+%F %T %Z'; }
@@ -50,7 +54,8 @@ running_pid() {
     return 0
 }
 
-builder_log() { ls -t "${HPC_BUILDER_DIR:-/nonexistent}"/hpc_build/.hpc_build-*.log 2>/dev/null | head -n1; }
+# newest hpc_build log: the copy mirrored to FSx when building in a local work dir, else the checkout's
+builder_log() { ls -t "${LOG_DIR}"/hpc_build-*.log "${HPC_BUILDER_DIR:-/nonexistent}"/hpc_build/.hpc_build-*.log 2>/dev/null | head -n1; }
 
 preflight() {
     [[ $(id -u) -ne 0 ]] || die "run as a regular user with sudo rights (for example ec2-user), not as root"
@@ -97,8 +102,21 @@ preflight() {
 run_build() {   # runs in the background
     exec >> "${RUN_LOG}" 2>&1
     local m version rc
-    echo "[$(ts)] start prefix=${PREFIX} builder=${HPC_BUILDER_DIR} commit=${BUILDER_COMMIT} cpu=${HPC_CPU_TARGET} profile=${HPC_OPT_PROFILE} modules=${MODULES}"
-    cd "${HPC_BUILDER_DIR}"
+    echo "[$(ts)] start prefix=${PREFIX} builder=${HPC_BUILDER_DIR} commit=${BUILDER_COMMIT} cpu=${HPC_CPU_TARGET} profile=${HPC_OPT_PROFILE} modules=${MODULES} workdir=${HPC_BUILD_WORKDIR:-checkout}"
+    local mirror_pid=
+    if [[ -n "${HPC_BUILD_WORKDIR}" ]]; then
+        local work="${HPC_BUILD_WORKDIR}/aws-hpc-builder"
+        rm -rf "${work}" && mkdir -p "${work}"
+        tar -C "${HPC_BUILDER_DIR}" --exclude=./hpc_build --exclude=./.git -cf - . | tar -C "${work}" -xf -
+        cd "${work}"
+        # mirror the hpc_build log to FSx so status works from the head node
+        ( while sleep 30; do for f in "${work}"/hpc_build/.hpc_build-*.log; do
+              [[ -f "${f}" ]] && cp -f "${f}" "${LOG_DIR}/hpc_build-$(hostname -s).log"; done; done ) &
+        mirror_pid=$!
+        trap '[[ -n "${mirror_pid}" ]] && { kill "${mirror_pid}"; wait "${mirror_pid}"; } 2>/dev/null; cp -f "${work}"/hpc_build/.hpc_build-*.log "${LOG_DIR}/hpc_build-$(hostname -s).log" 2>/dev/null' RETURN
+    else
+        cd "${HPC_BUILDER_DIR}"
+    fi
     for m in ${MODULES}; do
         case "${m}" in
             wrf) version=${WRF_VERSION} ;;
@@ -140,7 +158,7 @@ case "${CMD}" in
         sudo install -d -m 1777 "${LOG_DIR}"
         [[ -z "$(running_pid)" ]] || die "a build is already running (pid $(running_pid)); see: $0 status"
         BUILDER_COMMIT=${BUILDER_COMMIT:-unknown}
-        export PREFIX HPC_BUILDER_DIR BUILDER_COMMIT WRF_VERSION WPS_VERSION WRFDA_VERSION OBSGRID_VERSION MODULES
+        export PREFIX HPC_BUILDER_DIR BUILDER_COMMIT WRF_VERSION WPS_VERSION WRFDA_VERSION OBSGRID_VERSION MODULES HPC_BUILD_WORKDIR
         echo starting > "${STAGE_FILE}"
         nohup setsid bash -c "$(declare -f ts builder_log run_build); RUN_LOG='${RUN_LOG}' STAGE_FILE='${STAGE_FILE}' LOG_DIR='${LOG_DIR}' run_build" \
             > /dev/null 2>&1 < /dev/null &
