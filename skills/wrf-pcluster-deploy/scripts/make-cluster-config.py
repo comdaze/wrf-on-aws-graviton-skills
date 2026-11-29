@@ -125,7 +125,9 @@ def main():
     ap.add_argument("--queue", action="append", required=True, help="small | large | large24 | NAME:TYPE[:efa][:max=N]")
     ap.add_argument("--head-type", default="c8g.2xlarge")
     ap.add_argument("--key-name", help="EC2 key pair; omit to use Session Manager only")
-    ap.add_argument("--allowed-ssh-cidr", help="CIDR allowed to SSH to the head node (only with --key-name)")
+    ap.add_argument("--allowed-ssh-cidr", help="CIDR or prefix list allowed to reach SSH on the head node; "
+                    "ParallelCluster opens port 22 to 0.0.0.0/0 when this is not set, even without a key pair")
+    ap.add_argument("--stack-prefix", default="/fsx", help="prefix of the WRF stack on FSx (default /fsx)")
     ap.add_argument("--stack-unlimited", action="store_true", help="stack built with HPC_OPT_PROFILE=fast")
     ap.add_argument("--head-root-gb", type=int, default=100)
     ap.add_argument("--compute-root-gb", type=int, default=100)
@@ -135,8 +137,11 @@ def main():
     partition = "aws-cn" if a.region.startswith("cn-") else "aws"
     if a.head_type not in C8G:
         sys.exit(f"--head-type {a.head_type}: the head node must be arm64 like the compute nodes (a c8g type)")
-    if a.allowed_ssh_cidr and not a.key_name:
-        sys.exit("--allowed-ssh-cidr needs --key-name")
+    if not a.stack_prefix.startswith("/fsx"):
+        sys.exit("--stack-prefix must be on the FSx mount /fsx")
+    if not a.allowed_ssh_cidr:
+        print("WARNING: no --allowed-ssh-cidr: the head node security group will allow SSH from 0.0.0.0/0; "
+              "pass the VPC CIDR or an admin prefix list", file=sys.stderr)
     queues = [parse_queue(q) for q in a.queue]
     if len({q["name"] for q in queues}) != len(queues):
         sys.exit("queue names must be unique")
@@ -149,7 +154,7 @@ def main():
         sb, sk = s3_split(uri)
         s3_access.append({"BucketName": sb, "KeyName": (sk + "/*") if sk else "*", "EnableWriteAccess": False})
     ssm = {"Policy": f"arn:{partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"}
-    args = ["--prefix", "/fsx"] + (["--stack-unlimited"] if a.stack_unlimited else [])
+    args = ["--prefix", a.stack_prefix] + (["--stack-unlimited"] if a.stack_unlimited else [])
     action = {"OnNodeConfigured": {"Script": a.bootstrap_s3, "Args": args}}
 
     head = {
@@ -162,8 +167,10 @@ def main():
     }
     if a.fsx_client_sg:
         head["Networking"]["AdditionalSecurityGroups"] = a.fsx_client_sg
-    if a.key_name:
-        head["Ssh"] = {"KeyName": a.key_name}
+    if a.key_name or a.allowed_ssh_cidr:
+        head["Ssh"] = {}
+        if a.key_name:
+            head["Ssh"]["KeyName"] = a.key_name
         if a.allowed_ssh_cidr:
             head["Ssh"]["AllowedIps"] = a.allowed_ssh_cidr
 
