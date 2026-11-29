@@ -56,7 +56,10 @@ preflight() {
     [[ $(id -u) -ne 0 ]] || die "run as a regular user with sudo rights (for example ec2-user), not as root"
     sudo -n true 2>/dev/null || die "$(id -un) needs passwordless sudo"
     [[ "$(uname -m)" == aarch64 ]] || die "this stack is built on Graviton (aarch64); this host is $(uname -m)"
-    findmnt -n -t lustre -T "${PREFIX}" >/dev/null 2>&1 || die "${PREFIX} is not on FSx for Lustre; mount FSx at /fsx first"
+    # PREFIX may not exist yet: check the file system of its nearest existing parent
+    local base=${PREFIX}
+    while [[ ! -e "${base}" && "${base}" != / ]]; do base=$(dirname "${base}"); done
+    findmnt -n -t lustre -T "${base}" >/dev/null 2>&1 || die "${PREFIX} is not on FSx for Lustre; mount FSx at /fsx first"
     [[ -n "${HPC_BUILDER_DIR:-}" && -x "${HPC_BUILDER_DIR}/hpc_build.sh" ]] || die "set HPC_BUILDER_DIR to the aws-hpc-builder checkout"
     local f
     for f in modules/obsgrid.sh modules/sources.lock scripts/wrf_verify.sh scripts/wrf_common.sh; do
@@ -74,12 +77,15 @@ preflight() {
     if [[ -n "${HPC_SRC_S3:-}" ]]; then
         [[ -n "${AWS_REGION:-}" ]] || die "HPC_SRC_S3 needs AWS_REGION"
         command -v aws >/dev/null || die "HPC_SRC_S3 needs the aws CLI"
-        aws s3 ls "${HPC_SRC_S3%/}/" --region "${AWS_REGION}" >/dev/null 2>&1 ||
-            die "cannot list ${HPC_SRC_S3}; the instance role needs s3:ListBucket/s3:GetObject on it"
+        # probe one archive with GetObject only: ParallelCluster S3Access grants no s3:ListBucket
+        local probe
+        probe=$(awk '$1 !~ /^#/ && NF >= 2 && $2 ~ /^openmpi-/ {print $2; exit}' "${HPC_BUILDER_DIR}/modules/sources.lock")
+        aws s3 cp --only-show-errors --region "${AWS_REGION}" "${HPC_SRC_S3%/}/${probe}" - 2>/dev/null | head -c 1 | grep -q . ||
+            die "cannot read ${HPC_SRC_S3%/}/${probe}; the instance role needs s3:GetObject on ${HPC_SRC_S3}"
     fi
     case "${HPC_OPT_PROFILE}" in ieee|fast) ;; *) die "HPC_OPT_PROFILE must be ieee or fast" ;; esac
     local free_gb
-    free_gb=$(df -BG --output=avail "${PREFIX}" | tail -n1 | tr -dc 0-9)
+    free_gb=$(df -BG --output=avail "${base}" | tail -n1 | tr -dc 0-9)
     (( free_gb >= 40 )) || die "${PREFIX} has ${free_gb} GiB free; the build needs about 40 GiB"
 }
 

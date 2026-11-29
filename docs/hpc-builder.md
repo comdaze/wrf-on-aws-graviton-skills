@@ -5,7 +5,7 @@
 
 ## 本方案使用的版本
 
-fork 的 `pr/3-shared-fsx-defaults` 分支（commit `1faaf78`），即下面三个 PR 叠加后的状态。
+fork 的 `pr/3-shared-fsx-defaults` 分支（commit `dcd088e`），即下面三个 PR 叠加后的状态。
 它和在宁夏 c8g.16xlarge + FSx for Lustre 2.15 上完整测过的版本逐字节一致。
 
 ## 拆给上游的 PR（依次叠加）
