@@ -157,7 +157,7 @@ run_build() {   # runs in the background
 case "${CMD}" in
     start)
         preflight
-        sudo install -d -m 1777 "${LOG_DIR}"
+        sudo install -d -o "$(id -un)" -m 0755 "${LOG_DIR}"
         [[ -z "$(running_pid)" ]] || die "a build is already running (pid $(running_pid)); see: $0 status"
         export PREFIX HPC_BUILDER_DIR BUILDER_COMMIT WRF_VERSION WPS_VERSION WRFDA_VERSION OBSGRID_VERSION MODULES HPC_BUILD_WORKDIR
         echo starting > "${STAGE_FILE}"
@@ -169,7 +169,7 @@ case "${CMD}" in
         ;;
     run)
         preflight
-        sudo install -d -m 1777 "${LOG_DIR}"
+        sudo install -d -o "$(id -un)" -m 0755 "${LOG_DIR}"
         [[ -z "$(running_pid)" ]] || die "a build is already running (pid $(running_pid)); see: $0 status"
         echo $$ > "${PID_FILE}"
         echo starting > "${STAGE_FILE}"

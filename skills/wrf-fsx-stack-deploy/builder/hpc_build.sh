@@ -102,7 +102,8 @@ check_prefix_filesystem()
 #   HPC_SRC_S3     s3:// prefix holding the archives listed in modules/sources.lock; each one is
 #                  copied into HPC_SRC_CACHE first. Only s3:GetObject on the prefix is needed (no
 #                  s3:ListBucket), which is what ParallelCluster S3Access grants to cluster nodes.
-# Cached files are linked into the build directory, so every download_* function finds them.
+# The pinned archives found in the cache are linked into the build directory, so the download_*
+# functions of their modules find them; nothing else is taken from the cache.
 seed_source_cache()
 {
     if [ -n "${HPC_SRC_S3}" ]
@@ -129,20 +130,21 @@ seed_source_cache()
     then
 	return
     fi
-    local src
-    for src in "${HPC_SRC_CACHE}"/*
-    do
-	[ -f "${src}" ] || continue
-	[ -e "$(basename "${src}")" ] || ln -s "${src}" .
-    done
-    # Check the pinned archives now, so a bad cache entry is replaced by a fresh download
-    # instead of failing hours into the build. Each module checks its archive again.
+    # Only archives pinned in modules/sources.lock are taken from the cache, each checked now;
+    # other files there are ignored. A cached archive that does not match stops the build
+    # before anything is compiled (the cache file is left for the operator to replace).
+    # Each module checks its archive again before extracting it.
     local sha name url
     while read -r sha name url
     do
 	case "${sha}" in ""|\#*) continue ;; esac
-	[ -e "${name}" ] || continue
-	verify_sources "${name}" || echo "WARNING: ${name} from ${HPC_SRC_CACHE} failed its check; it will be downloaded again" | tee -a ${HPC_BUILD_LOG}
+	[ -f "${HPC_SRC_CACHE}/${name}" ] || continue
+	[ -e "${name}" ] || ln -s "${HPC_SRC_CACHE}/${name}" .
+	if ! verify_sources "${name}"
+	then
+	    echo "ERROR: ${HPC_SRC_CACHE}/${name} does not match modules/sources.lock; replace or delete it and rerun" | tee -a ${HPC_BUILD_LOG}
+	    exit 1
+	fi
     done < ../modules/sources.lock
 }
 
@@ -366,8 +368,9 @@ build_hpc_module()
 
 install_sys_scripts()
 {
-    # shared job log and spool directories, writable by every cluster user (sticky bit)
-    sudo install -d -m 1777 ${PREFIX}/log ${PREFIX}/spooler
+    # job log and spool directories, owned by the user who builds the stack (root when
+    # hpc_build.sh itself runs as root); not writable by other users inside the shared prefix
+    sudo install -d -o "$(id -un)" -m 0755 ${PREFIX}/log ${PREFIX}/spooler
     sudo mkdir -p ${PREFIX}/scripts
     sed s"%XXPREFIXXX%${PREFIX}%g" ../scripts/env_template.sh > /tmp/env.sh
     sudo install -m 755 -D -t ${PREFIX}/scripts /tmp/env.sh
