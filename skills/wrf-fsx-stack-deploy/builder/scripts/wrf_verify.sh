@@ -111,12 +111,28 @@ if command -v mpicc >/dev/null 2>&1; then
         fi
         if /opt/amazon/efa/bin/fi_info -p efa >/dev/null 2>&1; then
             info "EFA device present on this node; run a two-node osu_latency/osu_bw to validate the fabric"
+            efa_node=1
         else
             info "no EFA device on this node (expected on instance types without EFA, e.g. c8g.16xlarge)"
         fi
     fi
 fi
 
+# systemd-logind removes a user's POSIX shared memory (/dev/shm) when the user's last session
+# ends (RemoveIPC=yes, the default). A login session that closes while a job runs, for example
+# the short one ParallelCluster opens when a job starts, then deletes the regions MPI ranks use
+# on the node; with libfabric on EFA the ranks spin forever waiting for them.
+remove_ipc=$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager RemoveIPC 2>/dev/null | awk '{print $2}' || true)
+case "${remove_ipc}" in
+    false) pass "systemd-logind keeps shared memory after logouts (RemoveIPC=no)" ;;
+    true)
+        if [[ "${efa_node:-0}" == 1 ]]; then
+            fail "systemd-logind RemoveIPC=yes: MPI shared memory is deleted when a session ends, EFA jobs can hang. Set RemoveIPC=no in /etc/systemd/logind.conf.d/ and restart systemd-logind"
+        else
+            warn "systemd-logind RemoveIPC=yes: MPI shared memory is deleted when a session ends; set RemoveIPC=no in /etc/systemd/logind.conf.d/"
+        fi ;;
+    *) nv "could not read the systemd-logind RemoveIPC setting" ;;
+esac
 echo "=== CPU TARGET ==="
 cpu_rank() { case "$1" in 0xd0c|neoverse-n1) echo 1 ;; 0xd40|neoverse-v1) echo 2 ;; 0xd4f|neoverse-v2) echo 3 ;; *) echo 0 ;; esac; }
 host_part=$(awk '/^CPU part/{print $NF; exit}' /proc/cpuinfo)
@@ -166,6 +182,54 @@ else
     fail "Open MPI two-rank run: ${out:-compile failed}"
 fi
 
+echo "=== MPI FULL-NODE TEST ==="
+# One rank per core with the transport mpirun picks by default (on EFA instances that is the
+# OFI/EFA path, also between ranks on the same node), exchanging halo-sized messages and
+# collectives the way WRF does. A transport problem shows up here as a hang, not an error.
+cat > "${VERIFY_DIR}/comm.c" <<'SRC'
+#include <mpi.h>
+#include <stdio.h>
+#include <stdlib.h>
+int main(int argc, char **argv) {
+    int rank, size, i, it, n = 1 << 19, a2a = 8192;
+    MPI_Init(&argc, &argv);
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    MPI_Comm_size(MPI_COMM_WORLD, &size);
+    double *s = malloc(n * sizeof(double)), *r = malloc(n * sizeof(double));
+    double *as = malloc((size_t)size * a2a * sizeof(double)), *ar = malloc((size_t)size * a2a * sizeof(double));
+    for (i = 0; i < n; i++) s[i] = rank;
+    for (i = 0; i < size * a2a; i++) as[i] = rank;
+    double t = MPI_Wtime(), sum = 0;
+    for (it = 0; it < 20; it++) {
+        int len = (it % 2) ? 1024 : n;   /* small and 4 MB halo-like exchanges with both neighbours */
+        MPI_Sendrecv(s, len, MPI_DOUBLE, (rank + 1) % size, 1, r, len, MPI_DOUBLE, (rank + size - 1) % size, 1, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+        MPI_Sendrecv(s, len, MPI_DOUBLE, (rank + size - 1) % size, 2, r, len, MPI_DOUBLE, (rank + 1) % size, 2, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+        MPI_Alltoall(as, a2a, MPI_DOUBLE, ar, a2a, MPI_DOUBLE, MPI_COMM_WORLD);
+        MPI_Allreduce(s, r, 1024, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+        sum = r[0];
+    }
+    MPI_Barrier(MPI_COMM_WORLD);
+    if (rank == 0) printf("COMM ranks=%d seconds=%.2f allreduce=%.0f expected=%.0f\n", size, MPI_Wtime() - t, sum, size * (size - 1) / 2.0);
+    MPI_Finalize();
+    return sum == size * (size - 1) / 2.0 ? 0 : 2;
+}
+SRC
+ncores=$(nproc)
+if mpicc -O2 "${VERIFY_DIR}/comm.c" -o "${VERIFY_DIR}/comm"; then
+    t0=${SECONDS}
+    rc=0
+    out=$(OMP_NUM_THREADS=1 timeout 300 mpirun -np "${ncores}" --bind-to core --map-by core "${VERIFY_DIR}/comm" 2>&1) || rc=$?
+    echo "${out}" | tail -n 5
+    if [[ ${rc} -eq 0 ]] && grep -q "COMM ranks=${ncores} " <<< "${out}"; then
+        pass "Open MPI ${ncores}-rank exchange on one node ($((SECONDS - t0)) s)"
+    elif [[ ${rc} -eq 124 ]]; then
+        fail "Open MPI ${ncores}-rank exchange on one node did not finish in 300 s (transport hang; see the MPI notes in the troubleshooting guide)"
+    else
+        fail "Open MPI ${ncores}-rank exchange on one node failed (rc=${rc})"
+    fi
+else
+    fail "Open MPI ${ncores}-rank exchange: compile failed"
+fi
 echo "=== NETCDF FORTRAN WRITE/READ ==="
 cat > "${VERIFY_DIR}/nc.f90" <<'SRC'
 program nc

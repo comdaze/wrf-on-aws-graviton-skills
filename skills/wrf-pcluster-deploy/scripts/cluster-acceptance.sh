@@ -83,8 +83,9 @@ report() {
     for f in "${dir}"/verify-*.jobid; do
         q=$(basename "${f}" .jobid); q=${q#verify-}
         if [[ -f "${dir}/verify-${q}.log" ]]; then
-            printf '%-20s %s\n' "${q}" "$(grep -E '^(PASSED|FAILURES)=' "${dir}/verify-${q}.log" | tr '\n' ' ')"
-            grep -E '^FAIL:' "${dir}/verify-${q}.log" | sed 's/^/    /'
+            printf '%-20s %s\n' "${q}" "$(grep -E '^(PASSED|FAILURES)=' "${dir}/verify-${q}.log" | tr '\n' ' ' || true)"
+            # no FAIL lines is the normal case; grep's status must not end the loop (set -e, pipefail)
+            { grep -E '^FAIL:' "${dir}/verify-${q}.log" || true; } | sed 's/^/    /'
             grep -q '^FAILURES=0' "${dir}/verify-${q}.log" || failed=1
         else
             printf '%-20s %s\n' "${q}" "no report yet (job $(cat "${f}"): $(squeue -h -j "$(cat "${f}")" -o %T 2>/dev/null || echo finished))"
@@ -94,7 +95,7 @@ report() {
     for f in "${dir}"/efa-*.out; do
         [[ -e "${f}" ]] || continue
         q=$(basename "${f}" .out); q=${q#efa-}
-        printf '%-20s EFA: %s\n' "${q}" "$(grep -hE 'efa devices|PINGPONG|EFA_RUN_OK' "${f}" | grep -v '^+' | tr '\n' ' ')"
+        printf '%-20s EFA: %s\n' "${q}" "$({ grep -hE 'efa devices|PINGPONG|EFA_RUN_OK' "${f}" || true; } | { grep -v '^+' || true; } | tr '\n' ' ')"
         grep -q EFA_RUN_OK "${f}" || failed=1
     done
     return "${failed}"

@@ -185,7 +185,7 @@ case "${CMD}" in
         bl=$(builder_log)
         if [[ -n "${bl}" ]]; then
             echo "--- ${bl}"
-            grep -E '^zzz|^ERROR' "${bl}" | grep -v 'sha256 ok' | tail -n 4
+            { grep -E '^zzz|^ERROR' "${bl}" || true; } | { grep -v 'sha256 ok' || true; } | tail -n 4
         fi
         ;;
     verify)

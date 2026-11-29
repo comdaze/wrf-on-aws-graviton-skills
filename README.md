@@ -17,8 +17,8 @@
 | 目录 | 内容 | 状态 |
 |--|--|--|
 | `skills/wrf-fsx-stack-deploy/` | 把编译器、MPI、依赖库和 WRF/WPS/WRFDA/OBSGRID 编到 FSx 上并验收；编译引擎在其 `builder/` 下 | 在 c8g.16xlarge + FSx 和集群计算节点上实测 |
-| `skills/wrf-pcluster-deploy/` | 按业务类型选队列，生成 ParallelCluster 配置，干跑校验，建集群，集群和 EFA 验收 | 已在宁夏实际建集群：`small` 队列验收全部通过；`c8g.24xlarge` EFA 队列上 CONUS 96 rank 卡住，排查中 |
-| `skills/wrf-run/` | 准备公开数据，用 Slurm 跑 Matthew 和 CONUS 12 km，测速度和扩展性，比较精度 | Matthew 和 CONUS 12 km 在 `small` 队列经 Slurm 实测；EFA 队列和多节点未通过 |
+| `skills/wrf-pcluster-deploy/` | 按业务类型选队列，生成 ParallelCluster 配置，干跑校验，建集群，集群和 EFA 验收 | 已在宁夏实际建集群，`small`（c8g.16xlarge）和 `large`（c8g.24xlarge + EFA）队列验收全部通过 |
+| `skills/wrf-run/` | 准备公开数据，用 Slurm 跑 Matthew 和 CONUS 12 km，测速度和扩展性，比较精度 | 经 Slurm 实测：Matthew（`small`）；CONUS 12 km 在 `small` 1 节点 0.499 s/步，`large` 1 节点 0.387 s/步、2 节点 0.260 s/步 |
 | `iam/` | InfraForge 部署机的最小权限角色：策略、生成和切换脚本 | `plan` 已在测试账号验证；`create`/`attach` 未实际运行 |
 | `benchmarks/` | Hurricane Matthew 和 NCAR CONUS 12 km 的精度、速度对比结果和工具 | 已完成两轮 |
 | `docs/hpc-builder.md` | 内置编译引擎与 aws-hpc-builder 的关系，以及提给上游的改动 | — |

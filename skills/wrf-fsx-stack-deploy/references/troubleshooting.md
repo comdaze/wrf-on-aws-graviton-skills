@@ -13,13 +13,13 @@
 ## 运行和验收
 | 现象 | 原因和处理 |
 |--|--|
+| EFA 节点上 wrf.exe 读完 wrfinput 后不再前进，所有进程 100% CPU，没有报错 | systemd-logind `RemoveIPC=yes` 在作业开始约 10 秒后删掉了 `/dev/shm` 里的 MPI 共享内存（`strace -p <pid>` 可见反复 `openat("/dev/shm/...") = -1 ENOENT`）。节点要用新版 `node-bootstrap.sh`（设 `RemoveIPC=no`），已启动的节点 `power_down_force` 重建；`wrf_verify.sh` 会报这一项 |
 | WRF 报 `error opening wrfinput_d01 ... ierr=-1021` | NetCDF 不支持 NetCDF-4（没启用 HDF5）。`nc-config --has-hdf5` 必须是 yes；用旧版 hpc_build 编的栈要重编 NetCDF-C 及以上 |
 | wrf.exe 第一步就段错误（signal 11） | `fast` 配置在 8–10 MB 栈限制下会崩：作业里 `ulimit -s unlimited`，节点用 `node-bootstrap.sh --stack-unlimited`；或改用 `ieee` |
 | 以 root 跑 mpirun 失败 | 用普通用户；`wrf_verify.sh` 检测到 root 会自动允许并给 WARN |
 | 重启后 `/fsx` 不见了 | FSx 没写进 fstab：`node-bootstrap.sh --fsx-dns ... --mountname ...`，集群节点用 ParallelCluster SharedStorage |
 | `wrf_verify.sh` 报 CPU 不兼容 | 栈按更新一代的 Graviton 编译，在当前节点上不能运行，用 `HPC_CPU_TARGET` 重编 |
 | `no sha256 pinned for <包名> in modules/sources.lock` | 选了 `sources.lock` 里没有的版本。把该包的 SHA256 登记进去（改 aws-hpc-builder 后用 `tools/sync-builder.sh` 同步），或在确认来源可信后设 `HPC_ALLOW_UNPINNED_SOURCES=1` |
-| `checksum mismatch for <包名>` | 下载或缓存里的包与登记的 SHA256 不一致，已被删除；检查缓存来源后重新运行 `start` |
 
 ## 中国区下载
 - 直连 GitHub 和 Arm 官网只有 20–60 KB/s，2 GB 的编译器包要几个小时。

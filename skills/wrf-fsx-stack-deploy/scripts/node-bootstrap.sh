@@ -2,8 +2,9 @@
 # Node setup for a WRF stack shared from FSx for Lustre (built by build-wrf-stack.sh under PREFIX).
 # Use it as the ParallelCluster CustomActions.OnNodeConfigured script of the head node and the
 # compute queues, or run it once with sudo on a standalone node. It installs only the few
-# runtime packages the stack uses, never updates the OS, and does not fail the node when the
-# stack has not been built yet (unless --require-stack).
+# runtime packages the stack uses, keeps MPI shared memory across logouts (RemoveIPC=no), never
+# updates the OS, and does not fail the node when the stack has not been built yet (unless
+# --require-stack).
 #
 # Options (ParallelCluster passes CustomActions Args as these arguments):
 #   --prefix <dir>          stack prefix (default /fsx)
@@ -38,6 +39,21 @@ missing=$(for p in ${pkgs}; do rpm -q "${p}" >/dev/null 2>&1 || echo "${p}"; don
 if [[ -n "${missing}" ]]; then
     log "installing: ${missing}"
     dnf install -y ${missing}
+fi
+
+# Keep the shared memory of running jobs. With systemd-logind's default RemoveIPC=yes, the end of
+# a user's last login session deletes that user's POSIX shared memory, including the /dev/shm
+# regions MPI ranks use within a node. On ParallelCluster compute nodes a short "su - <job user>"
+# session runs when a job starts and user@<uid> stops about 10 s later (an ssh logout does the
+# same). On EFA instances libfabric opens a peer's region on the first message to it, so ranks
+# that start inside that window find the regions gone and retry forever (seen with WRF CONUS
+# 12 km, 96 ranks on c8g.24xlarge: every rank at 100% CPU, no time step).
+logind_conf=/etc/systemd/logind.conf.d/90-hpc-keep-ipc.conf
+if [[ "$(cat "${logind_conf}" 2>/dev/null)" != $'[Login]\nRemoveIPC=no' ]]; then
+    mkdir -p "$(dirname "${logind_conf}")"
+    printf '[Login]\nRemoveIPC=no\n' > "${logind_conf}"
+    systemctl restart systemd-logind
+    log "systemd-logind: RemoveIPC=no (job shared memory survives session logouts)"
 fi
 
 # Mount FSx only when asked and not already mounted (ParallelCluster SharedStorage mounts it

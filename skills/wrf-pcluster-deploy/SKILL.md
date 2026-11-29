@@ -77,6 +77,8 @@ metadata:
 
 ### 3. 上传节点初始化脚本
 `wrf-fsx-stack-deploy/scripts/node-bootstrap.sh` 传到 `s3://<bucket>/<prefix>/node-bootstrap.sh`。它只装运行时用到的几个包，不更新系统；栈还没编时只给 WARN，不会让节点启动失败。
+- 它还把 systemd-logind 设为 `RemoveIPC=no`。默认的 `RemoveIPC=yes` 会在作业用户的登录会话结束时删掉该用户在 `/dev/shm` 下的共享内存。ParallelCluster 计算节点在作业开始时会开一个很短的 `su - <用户>` 会话，约 10 秒后结束；EFA 队列上 MPI 进程按需打开同节点其他进程的共享内存，被删后会一直重试，作业卡住不报错（实测 c8g.24xlarge 96 rank 跑 CONUS 12 km 时出现）。
+- 改了 S3 上的脚本后，已经启动的节点不会重新执行；用 `scontrol update nodename=<节点> state=power_down_force` 让空闲节点重建。
 
 ### 4. 生成配置
 ```bash
@@ -114,6 +116,7 @@ scripts/cluster-acceptance.sh report /fsx/log/acceptance-<时间>
 ```
 - 每个队列的 `wrf_verify.sh` 要 `FAILURES=0`。
 - EFA 队列强制走 OFI/EFA（`--mca pml cm --mca mtl ofi -x FI_PROVIDER=efa`）跑两节点 ping-pong，要有 `EFA_RUN_OK`；EFA 不通时这一步会失败，不会悄悄退回 TCP。
+- `wrf_verify.sh` 还检查 `RemoveIPC=no`（EFA 节点上不满足即 FAIL），并用每核一个进程跑一次单节点通信测试。
 - 验收会拉起节点，按实例计费到缩容为止。
 
 ## 交付和汇报
