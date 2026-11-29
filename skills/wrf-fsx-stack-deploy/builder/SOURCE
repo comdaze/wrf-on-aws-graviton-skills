@@ -1,4 +1,4 @@
 based on: https://github.com/aws-samples/aws-hpc-builder
-ref: pr/3-shared-fsx-defaults
-commit: e2ba414876650b9090523ca6ea882e1bdde8e715
+ref: pr/4-security-hardening
+commit: 547569a4ee5d13269dc9d1452b4b474307fbb736
 files: 36

@@ -7,4 +7,4 @@
 #SBATCH -o wrf-matthew-%j.out
 set -euo pipefail
 : "${WRF_RUN_SCRIPTS:?export WRF_RUN_SCRIPTS (directory of run-case.sh on /fsx)}"
-exec "${WRF_RUN_SCRIPTS}/run-case.sh" matthew "${WORKDIR:-/fsx/wrf-runs/matthew-${SLURM_JOB_ID}}"
+exec "${WRF_RUN_SCRIPTS}/run-case.sh" matthew "${WORKDIR:-/fsx/wrf-runs/$(id -un)/matthew-${SLURM_JOB_ID}}"

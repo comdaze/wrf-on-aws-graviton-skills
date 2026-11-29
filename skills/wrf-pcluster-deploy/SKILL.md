@@ -35,7 +35,8 @@ metadata:
 | VPC、头节点子网、计算子网 | 是 | 计算子网必须和 FSx 同一个可用区 |
 | FSx ID | 是 | 先用 `wrf-fsx-stack-deploy` 的 `fsx-precheck.sh` 检查 |
 | S3 前缀 | 是 | 放 `node-bootstrap.sh`；中国区还要放源码缓存和算例数据 |
-| 登录方式 | 否 | 默认只用 Session Manager；要 SSH 时提供密钥对和允许的 CIDR |
+| 允许 SSH 的来源 | 是 | `--allowed-ssh-cidr`：VPC CIDR、管理网段或前缀列表（`pl-...`）。不给时 ParallelCluster 会对 0.0.0.0/0 开放 22 端口，所以生成脚本要求必填 |
+| 登录方式 | 否 | 默认只用 Session Manager；要 SSH 时再提供密钥对 |
 
 ### 业务类型和队列
 | 业务类型 | 队列（`--queue`） | 机型 | EFA |
@@ -90,7 +91,10 @@ scripts/make-cluster-config.py --region $AWS_REGION \
   --queue small:max=8 --queue large:max=4 > cluster.yaml
 ```
 - 栈按 `HPC_OPT_PROFILE=fast` 编译时加 `--stack-unlimited`。
-- 默认：根卷加密 gp3、IMDSv2、所有节点挂 `AmazonSSMManagedInstanceCore`，S3 只读到给定前缀，空闲 10 分钟缩容到 0。
+- 默认：根卷加密 gp3；所有节点只允许 IMDSv2（`Imds.ImdsSupport: v2.0`），头节点 IMDS 只对 root 和管理员开放；所有节点挂 `AmazonSSMManagedInstanceCore`；S3 只读到给定前缀；集群日志送 CloudWatch Logs，保留 180 天（`--log-retention-days`），删集群时保留；空闲 10 分钟缩容到 0。
+- 所有参数按格式校验（子网、安全组、FSx ID、S3 URI、CIDR 等），格式不对直接退出，不会写出 YAML。
+- 栈已经编好后再建集群时加 `--require-stack`：栈加载不了的节点启动失败，而不是只给 WARN。
+- 审计：AWS API 操作由账号的 CloudTrail 记录；节点上的 bootstrap 输出和 Slurm 日志在上面的 CloudWatch 日志组里。
 
 ### 5. 干跑校验
 ```bash
@@ -112,7 +116,7 @@ FSx 上还没有栈时，按 `wrf-fsx-stack-deploy` 第 3–5 步，在目标队
 在头节点上以 ec2-user：
 ```bash
 scripts/cluster-acceptance.sh submit --efa-queue large    # 每个队列 1 个节点跑 wrf_verify.sh，EFA 队列 2 个节点
-scripts/cluster-acceptance.sh report /fsx/log/acceptance-<时间>
+scripts/cluster-acceptance.sh report <submit 输出的结果目录>   # /fsx/log/acceptance-<时间>-<随机后缀>
 ```
 - 每个队列的 `wrf_verify.sh` 要 `FAILURES=0`。
 - EFA 队列强制走 OFI/EFA（`--mca pml cm --mca mtl ofi -x FI_PROVIDER=efa`）跑两节点 ping-pong，要有 `EFA_RUN_OK`；EFA 不通时这一步会失败，不会悄悄退回 TCP。

@@ -69,7 +69,7 @@ metadata:
 ### 4. 准备 skill 和源码
 - 把整个 skill 目录（含 `builder/`）放到 FSx 上，例如 `/fsx/src/wrf-fsx-stack-deploy`。中国区访问 GitHub 慢时，打成 tar 包经 S3 传过去。
 - 中国区：在海外机器上运行 `builder/scripts/fetch_sources.sh --with-compiler --upload`（`S3_URI=s3://<bucket>/<prefix>`）准备源码缓存。
-- 每个源码包解压前按 `builder/modules/sources.lock` 校验 SHA256；没有登记的包（例如改了版本）会直接报错，确需使用时设 `HPC_ALLOW_UNPINNED_SOURCES=1` 并告诉用户。
+- 每个源码包解压前按 `builder/modules/sources.lock` 校验 SHA256；没有登记的包（例如改了版本）会直接报错。确需使用时，把该包的文件名写进 `HPC_UNPINNED_SOURCES`（空格分隔，只对列出的包放行），并告诉用户。
 - 编译节点的实例角色只需要该前缀的 `s3:GetObject`（按 `sources.lock` 逐个下载，不需要 `s3:ListBucket`；ParallelCluster 的 `S3Access` 就是这样授权的）。
 
 ### 5. 编译
@@ -79,7 +79,8 @@ export HPC_SRC_S3=s3://<bucket>/<prefix> AWS_REGION=<region>   # 中国区
 scripts/build-wrf-stack.sh start      # 后台：wrf → wps → wrfda → obsgrid，然后自动验收
 scripts/build-wrf-stack.sh status     # 阶段、最近日志
 ```
-- 编译目录默认在节点本地 `/var/tmp/wrf-stack-build`（`HPC_BUILD_WORKDIR`），只有安装目录在 FSx 上；在 FSx 上编译慢约 3 倍。
+- 编译目录默认在节点本地 `/var/tmp/wrf-stack-build-<用户>`（`HPC_BUILD_WORKDIR`，权限 0700；已存在时必须属于当前用户且不是符号链接），只有安装目录在 FSx 上；在 FSx 上编译慢约 3 倍。
+- `${PREFIX}/log` 和 `${PREFIX}/spooler` 属于编译栈的用户（权限 0755），验收也用这个用户跑。
 - 实测耗时（c8g.16xlarge）：编译器、Open MPI、依赖库和 WRF 约 28–40 分钟，WPS 1 分钟，WRFDA 约 12 分钟，OBSGRID 约 20 秒。
 - 失败时 stage 为 `failed-<模块>`，按 `status` 打印的日志找第一处错误，修复后重新 `start`，已完成的模块会跳过。常见问题见 `references/troubleshooting.md`。
 

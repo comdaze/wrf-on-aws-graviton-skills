@@ -6,4 +6,4 @@
 #SBATCH -o wrf-conus12km-%j.out
 set -euo pipefail
 : "${WRF_RUN_SCRIPTS:?export WRF_RUN_SCRIPTS (directory of run-case.sh on /fsx)}"
-exec "${WRF_RUN_SCRIPTS}/run-case.sh" conus12km "${WORKDIR:-/fsx/wrf-runs/conus12km-${SLURM_JOB_ID}}"
+exec "${WRF_RUN_SCRIPTS}/run-case.sh" conus12km "${WORKDIR:-/fsx/wrf-runs/$(id -un)/conus12km-${SLURM_JOB_ID}}"

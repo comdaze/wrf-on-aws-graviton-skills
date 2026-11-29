@@ -7,12 +7,15 @@ program compare
   use netcdf
   implicit none
   character(len=512) :: fa, fb, mode
-  integer :: ida, idb, nvars, v, vb, xtype, ndims, dimids(nf90_max_var_dims), d, n, i
+  integer :: ida, idb, nvars, v, vb, xtype, ndims, dimids(nf90_max_var_dims), d, i
+  integer :: xtypeb, ndimsb, dimidsb(nf90_max_var_dims), j
+  integer(kind=8) :: n
+  logical :: same_shape
   character(len=nf90_max_name) :: name
   real, allocatable :: a(:), b(:)
   ! F77 API: reads a whole variable of any rank into a flat buffer
   integer, external :: nf_get_var_real
-  integer :: n_same, n_diff, n_skip
+  integer :: n_same, n_diff, n_skip, n_shape
   character(len=*), parameter :: keys = 'T2 PSFC U10 V10 RAINNC Q2 T U V W QVAPOR PH TSK'
   call get_command_argument(1, fa)
   call get_command_argument(2, fb)
@@ -23,17 +26,27 @@ program compare
   print '(a)', 'A=' // trim(fa)
   print '(a)', 'B=' // trim(fb)
   print '(a28,a14,a14,a14,a12)', 'variable', 'max|A-B|', 'RMSE', 'std(A)', 'RMSE/std'
-  n_same = 0; n_diff = 0; n_skip = 0
+  n_same = 0; n_diff = 0; n_skip = 0; n_shape = 0
   do v = 1, nvars
     call chk(nf90_inquire_variable(ida, v, name=name, xtype=xtype, ndims=ndims, dimids=dimids))
     if (xtype /= NF90_FLOAT) cycle
     if (nf90_inq_varid(idb, trim(name), vb) /= nf90_noerr) then
       n_skip = n_skip + 1; cycle
     end if
+    ! the whole-variable reads below fill a flat buffer sized from A: B must have the same shape
+    call chk(nf90_inquire_variable(idb, vb, xtype=xtypeb, ndims=ndimsb, dimids=dimidsb))
+    same_shape = xtypeb == NF90_FLOAT .and. ndimsb == ndims
     n = 1
     do d = 1, ndims
       call chk(nf90_inquire_dimension(ida, dimids(d), len=i)); n = n * i
+      if (same_shape) then
+        call chk(nf90_inquire_dimension(idb, dimidsb(d), len=j))
+        same_shape = i == j
+      end if
     end do
+    if (.not. same_shape .or. n > 2000000000_8) then
+      n_shape = n_shape + 1; cycle
+    end if
     allocate(a(n), b(n))
     call chk(nf_get_var_real(ida, v, a))
     call chk(nf_get_var_real(idb, vb, b))
@@ -45,7 +58,8 @@ program compare
     if (trim(mode) == 'met' .or. index(' ' // keys // ' ', ' ' // trim(name) // ' ') > 0) call report(name, a, b)
     deallocate(a, b)
   end do
-  print '(a,i0,a,i0,a,i0)', 'float variables: identical=', n_same, ' different=', n_diff, ' only in A=', n_skip
+  print '(a,i0,a,i0,a,i0,a,i0)', 'float variables: identical=', n_same, ' different=', n_diff, ' only in A=', n_skip, &
+        ' different shape (not compared)=', n_shape
   if (trim(mode) == 'wrf') call track()
 contains
   subroutine report(nm, x, y)
@@ -64,16 +78,32 @@ contains
   end subroutine report
 
   subroutine track()
-    integer :: nx, ny, nt, t, la(2), lb(2), dims(3), vt
+    integer :: nx, ny, nt, t, la(2), lb(2), dims(nf90_max_var_dims), vt
     real, allocatable :: pa(:,:,:), pb(:,:,:), ua(:,:,:), va(:,:,:), ub(:,:,:), vb(:,:,:), lm(:,:,:)
     real, allocatable :: hg(:,:,:), ta(:,:,:), tb(:,:,:)
     logical, allocatable :: sea(:,:)
     character(len=19), allocatable :: times(:)
+    integer :: nd, nxb, nyb, ntb
+    nxb = 0; nyb = 0; ntb = 0
     call chk(nf90_inq_varid(ida, 'PSFC', vt))
-    call chk(nf90_inquire_variable(ida, vt, dimids=dims))
+    call chk(nf90_inquire_variable(ida, vt, ndims=nd, dimids=dims))
+    if (nd /= 3) then
+      print '(a)', 'track: PSFC is not (x, y, time); skipped'; return
+    end if
     call chk(nf90_inquire_dimension(ida, dims(1), len=nx))
     call chk(nf90_inquire_dimension(ida, dims(2), len=ny))
     call chk(nf90_inquire_dimension(ida, dims(3), len=nt))
+    call chk(nf90_inq_varid(idb, 'PSFC', vt))
+    call chk(nf90_inquire_variable(idb, vt, ndims=nd, dimids=dims))
+    if (nd == 3) then
+      call chk(nf90_inquire_dimension(idb, dims(1), len=nxb))
+      call chk(nf90_inquire_dimension(idb, dims(2), len=nyb))
+      call chk(nf90_inquire_dimension(idb, dims(3), len=ntb))
+    end if
+    ! the boundary mask below needs at least 11 points per direction
+    if (nd /= 3 .or. nxb /= nx .or. nyb /= ny .or. ntb /= nt .or. nx < 11 .or. ny < 11) then
+      print '(a)', 'track: A and B grids differ or are too small; skipped'; return
+    end if
     allocate(pa(nx,ny,nt), pb(nx,ny,nt), ua(nx,ny,nt), va(nx,ny,nt))
     allocate(ub(nx,ny,nt), vb(nx,ny,nt), lm(nx,ny,nt), sea(nx,ny), times(nt))
     allocate(hg(nx,ny,nt), ta(nx,ny,nt), tb(nx,ny,nt))

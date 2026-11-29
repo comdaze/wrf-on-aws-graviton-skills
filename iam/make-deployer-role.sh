@@ -27,6 +27,9 @@
 #     iam:GetInstanceProfile, secretsmanager Describe/GetSecretValue on <stack-name>-* secrets
 # Everything else (VPC, FSx, AD, RDS, IAM roles, the cluster) is created by the CDK
 # CloudFormation execution role, never with the host credentials.
+# Through cdk deploy the host can still do whatever that execution role can do: with the
+# default bootstrap (AdministratorAccess) that is everything in the account. The script
+# reports this; scope it with cdk bootstrap --cloudformation-execution-policies (iam/README.md).
 set -Eeuo pipefail
 
 CMD=${1:-}
@@ -103,6 +106,14 @@ done
 EXEC_POLICIES=$(aws iam list-attached-role-policies --role-name "cdk-${QUALIFIER}-cfn-exec-role-${ACCOUNT}-${REGION}" \
     --query 'AttachedPolicies[].PolicyName' --output text 2>/dev/null || echo unknown)
 log "CDK CloudFormation execution role policies: ${EXEC_POLICIES} (resources are created with this role)"
+if grep -qw AdministratorAccess <<< "${EXEC_POLICIES}"; then
+    echo "WARNING: cdk-${QUALIFIER}-cfn-exec-role has AdministratorAccess. Through the deploy role, any template this host" >&2
+    echo "         deploys runs with it, so the host can still change anything in the account (for example create an" >&2
+    echo "         admin IAM role). The policy below limits what the host does directly, not what it can deploy." >&2
+    echo "         To limit that as well, re-bootstrap with a scoped execution policy, see iam/README.md." >&2
+elif [[ "${EXEC_POLICIES}" == unknown ]]; then
+    echo "WARNING: could not read the policies of cdk-${QUALIFIER}-cfn-exec-role; what the host can deploy is unknown" >&2
+fi
 
 # ---- render ----------------------------------------------------------------------------
 export PARTITION ACCOUNT REGION STACK_NAME SRC_S3 EC2_PRINCIPAL
@@ -156,6 +167,7 @@ sim() {   # action resource expected [requested-region]
         ${extra[@]+"${extra[@]}"} --query 'EvaluationResults[0].EvalDecision' --output text)
     [[ "${got}" == "$3" ]] && ok "simulate $1 $(basename "$2") -> ${got}" || bad "simulate $1 $2 -> ${got}, expected $3"
 }
+log "simulations cover the host credentials only; CloudFormation deployments act with the execution role (see the warning above)"
 sim sts:AssumeRole "$(cdk_role deploy)" allowed
 sim sts:AssumeRole "$(cdk_role file-publishing)" allowed
 sim sts:AssumeRole "$(cdk_role cfn-exec)" implicitDeny

@@ -24,7 +24,8 @@
 #   WRF_VERSION, WPS_VERSION, WRFDA_VERSION   default 4.6.0
 #   OBSGRID_VERSION   OBSGRID commit, default the one pinned in the builder
 #   MODULES           default "wrf wps wrfda obsgrid"
-#   HPC_BUILD_WORKDIR node-local directory for the build tree (default /var/tmp/wrf-stack-build).
+#   HPC_BUILD_WORKDIR node-local directory for the build tree (default /var/tmp/wrf-stack-build-<user>,
+#                     mode 0700; an existing one must belong to the user and not be a symlink).
 #                     The builder is copied there, so compiling does not hit FSx for every small
 #                     file; only PREFIX is on FSx. Set it empty to build inside HPC_BUILDER_DIR.
 set -Eeuo pipefail
@@ -42,7 +43,7 @@ WPS_VERSION=${WPS_VERSION:-4.6.0}
 WRFDA_VERSION=${WRFDA_VERSION:-4.6.0}
 OBSGRID_VERSION=${OBSGRID_VERSION:-}
 MODULES=${MODULES:-wrf wps wrfda obsgrid}
-HPC_BUILD_WORKDIR=${HPC_BUILD_WORKDIR-/var/tmp/wrf-stack-build}
+HPC_BUILD_WORKDIR=${HPC_BUILD_WORKDIR-/var/tmp/wrf-stack-build-$(id -un)}
 HPC_BUILDER_DIR=${HPC_BUILDER_DIR:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../builder" 2>/dev/null && pwd)}
 
 die() { echo "ERROR: $*" >&2; exit 1; }
@@ -53,6 +54,26 @@ running_pid() {
     pid=$(cat "${PID_FILE}" 2>/dev/null || true)
     [[ -n "${pid}" ]] && kill -0 "${pid}" 2>/dev/null && echo "${pid}"
     return 0
+}
+
+# Create or reuse a directory that only this user can change: owned by the user, mode 0700, not
+# a symlink, in a parent that other users cannot rename entries in. The builder copy runs from
+# there with sudo rights, so nobody else may be able to swap files in it.
+private_dir() {
+    local d=$1 parent owner mode
+    parent=$(dirname "${d}")
+    [[ -d "${parent}" && ! -L "${parent}" ]] || { echo "ERROR: ${parent} must be an existing directory" >&2; return 1; }
+    read -r owner mode < <(stat -c '%u %a' "${parent}")
+    if [[ "${owner}" != 0 && "${owner}" != "$(id -u)" ]] || (( (8#${mode} & 8#022) && !(8#${mode} & 8#1000) )); then
+        echo "ERROR: ${parent} is writable by other users without the sticky bit; choose another HPC_BUILD_WORKDIR" >&2
+        return 1
+    fi
+    mkdir -m 0700 "${d}" 2>/dev/null || true
+    if [[ -L "${d}" || ! -d "${d}" || "$(stat -c %u "${d}")" != "$(id -u)" ]]; then
+        echo "ERROR: ${d} is not a directory owned by $(id -un) (or is a symlink); remove it or set HPC_BUILD_WORKDIR" >&2
+        return 1
+    fi
+    chmod 0700 "${d}"
 }
 
 # newest hpc_build log: the copy mirrored to FSx when building in a local work dir, else the builder's
@@ -94,6 +115,7 @@ preflight() {
             die "cannot read s3://${bucket}/${key}; the instance role needs s3:GetObject on ${HPC_SRC_S3}"
     fi
     case "${HPC_OPT_PROFILE}" in ieee|fast) ;; *) die "HPC_OPT_PROFILE must be ieee or fast" ;; esac
+    if [[ -n "${HPC_BUILD_WORKDIR}" ]]; then private_dir "${HPC_BUILD_WORKDIR}" || exit 1; fi
     local free_gb
     free_gb=$(df -BG --output=avail "${base}" | tail -n1 | tr -dc 0-9)
     (( free_gb >= 40 )) || die "${PREFIX} has ${free_gb} GiB free; the build needs about 40 GiB"
@@ -105,9 +127,13 @@ run_build() {   # runs in the background
     echo "[$(ts)] start prefix=${PREFIX} builder=${HPC_BUILDER_DIR} commit=${BUILDER_COMMIT} cpu=${HPC_CPU_TARGET} profile=${HPC_OPT_PROFILE} modules=${MODULES} workdir=${HPC_BUILD_WORKDIR:-builder-dir}"
     local mirror_pid=
     if [[ -n "${HPC_BUILD_WORKDIR}" ]]; then
+        private_dir "${HPC_BUILD_WORKDIR}" || { echo failed-workdir > "${STAGE_FILE}"; return 1; }
         local work="${HPC_BUILD_WORKDIR}/builder"
-        rm -rf "${work}" && mkdir -p "${work}"
+        rm -rf "${work}" && mkdir -m 0700 "${work}"
         tar -C "${HPC_BUILDER_DIR}" --exclude=./hpc_build --exclude=./.git -cf - . | tar -C "${work}" -xf -
+        # the copy must match the checked builder file by file
+        diff -rq --exclude=hpc_build --exclude=.git "${HPC_BUILDER_DIR}" "${work}" > /dev/null ||
+            { echo "[$(ts)] ERROR: the builder copy in ${work} differs from ${HPC_BUILDER_DIR}"; echo failed-workdir > "${STAGE_FILE}"; return 1; }
         cd "${work}"
         # mirror the hpc_build log to FSx so status works from the head node
         ( while sleep 30; do for f in "${work}"/hpc_build/.hpc_build-*.log; do
@@ -161,7 +187,7 @@ case "${CMD}" in
         [[ -z "$(running_pid)" ]] || die "a build is already running (pid $(running_pid)); see: $0 status"
         export PREFIX HPC_BUILDER_DIR BUILDER_COMMIT WRF_VERSION WPS_VERSION WRFDA_VERSION OBSGRID_VERSION MODULES HPC_BUILD_WORKDIR
         echo starting > "${STAGE_FILE}"
-        nohup setsid bash -c "$(declare -f ts builder_log run_build); RUN_LOG='${RUN_LOG}' STAGE_FILE='${STAGE_FILE}' LOG_DIR='${LOG_DIR}' run_build" \
+        nohup setsid bash -c "$(declare -f ts builder_log private_dir run_build); RUN_LOG='${RUN_LOG}' STAGE_FILE='${STAGE_FILE}' LOG_DIR='${LOG_DIR}' run_build" \
             > /dev/null 2>&1 < /dev/null &
         echo $! > "${PID_FILE}"
         echo "started pid $(cat "${PID_FILE}") at $(ts)"

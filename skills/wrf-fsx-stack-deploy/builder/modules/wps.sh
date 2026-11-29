@@ -81,6 +81,7 @@ download_wps() {
     then
 	if [ "${WPS_VERSION}" == "git" ]
 	then
+	    unpinned_allowed git || { echo "ERROR: WPS_VERSION=git clones an unpinned tree; add git to HPC_UNPINNED_SOURCES"; return 1; }
 	    git clone https://github.com/wrf-model/WPS.git
 	    return $?
 	else
@@ -88,7 +89,7 @@ download_wps() {
 	    then
 		return
 	    else
-		curl --retry 3 -JLOk "https://github.com/wrf-model/WPS/archive/refs/tags/v${WPS_VERSION}.tar.gz"
+		curl --retry 3 -JLO "https://github.com/wrf-model/WPS/archive/refs/tags/v${WPS_VERSION}.tar.gz"
 		return $?
 	    fi
 	fi

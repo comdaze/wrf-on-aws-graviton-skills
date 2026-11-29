@@ -56,7 +56,17 @@ if grep -qs 'opt_profile=fast' "${STACK}/.build-info"; then
     ulimit -s unlimited 2>/dev/null || die "stack built with HPC_OPT_PROFILE=fast needs ulimit -s unlimited (node-bootstrap.sh --stack-unlimited)"
 fi
 export OMP_NUM_THREADS=1
-mkdir -p "${WORK}"
+# The case runs inside WORK: it must be this user's own directory, not one somebody else
+# prepared (namelists and results are written there, and the binaries run with it as cwd).
+mkdir -p "$(dirname "${WORK}")"
+read -r parent_uid parent_mode < <(stat -c '%u %a' "$(dirname "${WORK}")")
+if [[ "${parent_uid}" != 0 && "${parent_uid}" != "$(id -u)" ]] || (( (8#${parent_mode} & 8#022) && !(8#${parent_mode} & 8#1000) )); then
+    die "$(dirname "${WORK}") can be changed by other users; use a WORKDIR under a directory of your own"
+fi
+mkdir -m 0755 "${WORK}" 2>/dev/null || true
+[[ -d "${WORK}" && ! -L "${WORK}" && "$(stat -c %u "${WORK}")" == "$(id -u)" ]] ||
+    die "${WORK} is not a directory owned by $(id -un) (or is a symlink); choose another WORKDIR"
+[[ -z "$(find "${WORK}" -mindepth 1 ! -user "$(id -u)" -print -quit)" ]] || die "${WORK} contains files of other users"
 cd "${WORK}"
 log "case=${CASE} wrf=${WRF_DIR} ranks=${NP} on ${WHERE}"
 log "stack limit $(ulimit -s), profile $(grep -oE 'wrf-[0-9.]+ .*opt_profile=[a-z]+' "${STACK}/.build-info" 2>/dev/null | grep -oE 'opt_profile=[a-z]+' | tail -n1 || echo unknown)"

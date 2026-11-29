@@ -17,8 +17,13 @@
 
 ## 安全相关的默认行为
 - 每个模块解压前按 `modules/sources.lock` 校验源码包；没有登记的包（例如改了版本）直接报错，
-  确需使用时设置 `HPC_ALLOW_UNPINNED_SOURCES=1`。
+  确需使用时把该包的文件名写进 `HPC_UNPINNED_SOURCES`（只对列出的包放行）。
+- 源码缓存（`HPC_SRC_CACHE`/`HPC_SRC_S3`）只取 `sources.lock` 里登记的包，复制到编译目录后再校验；
+  缓存目录不能被其他用户写。
 - Noah-MP 按 WRF 发布版本固定的 commit 检出。
+- 下载都校验 TLS 证书（不用 `curl -k`）。
+- root 执行的安装不读取 `/tmp` 下的固定文件名；`env.sh` 的 `LD_LIBRARY_PATH` 不含空项（空项等于当前目录）。
+- `${PREFIX}/log`、`${PREFIX}/spooler` 属于编译用户，权限 0755。
 - 不做系统升级（`HPC_SYSTEM_UPDATE=1` 才做）。
 
 ## 更新

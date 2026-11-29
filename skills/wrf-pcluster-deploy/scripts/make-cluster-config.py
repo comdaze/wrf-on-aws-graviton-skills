@@ -17,6 +17,8 @@ Then validate without creating anything:
   pcluster create-cluster --cluster-name wrf --cluster-configuration cluster.yaml --dryrun true --region <region>
 """
 import argparse
+import ipaddress
+import json
 import re
 import sys
 
@@ -66,10 +68,30 @@ def parse_queue(spec):
 
 
 def s3_split(uri):
-    m = re.fullmatch(r"s3://([a-z0-9.-]{3,63})(?:/(.*))?", uri or "")
+    m = re.fullmatch(r"s3://([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])(?:/([A-Za-z0-9!_.*'()/-]*))?", uri or "")
     if not m:
-        sys.exit(f"not an s3:// URI: {uri!r}")
+        sys.exit(f"not an s3:// URI (bucket and key with letters, digits and !_.*'()/- only): {uri!r}")
     return m.group(1), (m.group(2) or "").strip("/")
+
+
+def check(value, pattern, what):
+    """Every value that reaches the YAML must have the expected format."""
+    if value is not None and not re.fullmatch(pattern, value):
+        sys.exit(f"{what}: unexpected value {value!r}")
+    return value
+
+
+def ssh_source(value):
+    """--allowed-ssh-cidr: an IPv4/IPv6 CIDR or a managed prefix list ID."""
+    if re.fullmatch(r"pl-[0-9a-f]{8,17}", value):
+        return value
+    try:
+        net = ipaddress.ip_network(value, strict=True)
+    except ValueError:
+        sys.exit(f"--allowed-ssh-cidr: not a CIDR (e.g. 10.0.0.0/16) or prefix list ID (pl-...): {value!r}")
+    if net.prefixlen == 0:
+        print(f"WARNING: --allowed-ssh-cidr {value} opens SSH on the head node to the whole internet", file=sys.stderr)
+    return str(net)
 
 
 class Y:
@@ -84,7 +106,11 @@ class Y:
         if isinstance(v, int):
             return str(v)
         s = str(v)
-        return s if re.fullmatch(r"[A-Za-z0-9_./:*@-]+", s) and not s.startswith(("-", "*")) else '"' + s.replace('"', '\\"') + '"'
+        if any(ord(c) < 0x20 or ord(c) == 0x7f for c in s):
+            sys.exit(f"control character in value {s!r}")
+        if re.fullmatch(r"[A-Za-z0-9_./:@-]+", s) and not s.startswith(("-", "*")):
+            return s
+        return json.dumps(s)   # a JSON string is a valid YAML double-quoted scalar, fully escaped
 
     def emit(self, obj, ind=0):
         pad = "  " * ind
@@ -125,8 +151,16 @@ def main():
     ap.add_argument("--queue", action="append", required=True, help="small | large | large24 | NAME:TYPE[:efa][:max=N]")
     ap.add_argument("--head-type", default="c8g.2xlarge")
     ap.add_argument("--key-name", help="EC2 key pair; omit to use Session Manager only")
-    ap.add_argument("--allowed-ssh-cidr", help="CIDR or prefix list allowed to reach SSH on the head node; "
-                    "ParallelCluster opens port 22 to 0.0.0.0/0 when this is not set, even without a key pair")
+    ap.add_argument("--allowed-ssh-cidr", required=True,
+                    help="CIDR or prefix list (pl-...) allowed to reach SSH on the head node, e.g. the VPC "
+                    "CIDR or an admin network. Required: ParallelCluster opens port 22 to 0.0.0.0/0 otherwise, "
+                    "even without a key pair")
+    ap.add_argument("--require-stack", action="store_true",
+                    help="nodes fail to start when the WRF stack under --stack-prefix does not load (use once "
+                    "the stack is built; by default a missing stack is only a warning, so the cluster can be "
+                    "created before the stack)")
+    ap.add_argument("--log-retention-days", type=int, default=180,
+                    help="CloudWatch Logs retention of the cluster logs (default 180)")
     ap.add_argument("--stack-prefix", default="/fsx", help="prefix of the WRF stack on FSx (default /fsx)")
     ap.add_argument("--stack-unlimited", action="store_true", help="stack built with HPC_OPT_PROFILE=fast")
     ap.add_argument("--head-root-gb", type=int, default=100)
@@ -134,14 +168,20 @@ def main():
     ap.add_argument("--scaledown-minutes", type=int, default=10)
     a = ap.parse_args()
 
+    check(a.region, r"[a-z]{2}(-gov)?-[a-z]+-[0-9]", "--region")
     partition = "aws-cn" if a.region.startswith("cn-") else "aws"
+    check(a.head_subnet, r"subnet-[0-9a-f]{8,17}", "--head-subnet")
+    check(a.compute_subnet, r"subnet-[0-9a-f]{8,17}", "--compute-subnet")
+    check(a.fsx_id, r"fs-[0-9a-f]{8,17}", "--fsx-id")
+    for sg in a.fsx_client_sg:
+        check(sg, r"sg-[0-9a-f]{8,17}", "--fsx-client-sg")
+    check(a.key_name, r"[A-Za-z0-9._-]{1,255}", "--key-name")
+    check(a.stack_prefix, r"/fsx(/[A-Za-z0-9._-]+)*", "--stack-prefix (a path on the FSx mount /fsx)")
+    ssh_cidr = ssh_source(a.allowed_ssh_cidr)
+    if a.log_retention_days not in (1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1827, 3653):
+        sys.exit("--log-retention-days: one of 1 3 5 7 14 30 60 90 120 150 180 365 400 545 731 1827 3653")
     if a.head_type not in C8G:
         sys.exit(f"--head-type {a.head_type}: the head node must be arm64 like the compute nodes (a c8g type)")
-    if not a.stack_prefix.startswith("/fsx"):
-        sys.exit("--stack-prefix must be on the FSx mount /fsx")
-    if not a.allowed_ssh_cidr:
-        print("WARNING: no --allowed-ssh-cidr: the head node security group will allow SSH from 0.0.0.0/0; "
-              "pass the VPC CIDR or an admin prefix list", file=sys.stderr)
     queues = [parse_queue(q) for q in a.queue]
     if len({q["name"] for q in queues}) != len(queues):
         sys.exit("queue names must be unique")
@@ -154,7 +194,8 @@ def main():
         sb, sk = s3_split(uri)
         s3_access.append({"BucketName": sb, "KeyName": (sk + "/*") if sk else "*", "EnableWriteAccess": False})
     ssm = {"Policy": f"arn:{partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"}
-    args = ["--prefix", a.stack_prefix] + (["--stack-unlimited"] if a.stack_unlimited else [])
+    args = (["--prefix", a.stack_prefix] + (["--stack-unlimited"] if a.stack_unlimited else [])
+            + (["--require-stack"] if a.require_stack else []))
     action = {"OnNodeConfigured": {"Script": a.bootstrap_s3, "Args": args}}
 
     head = {
@@ -167,12 +208,9 @@ def main():
     }
     if a.fsx_client_sg:
         head["Networking"]["AdditionalSecurityGroups"] = a.fsx_client_sg
-    if a.key_name or a.allowed_ssh_cidr:
-        head["Ssh"] = {}
-        if a.key_name:
-            head["Ssh"]["KeyName"] = a.key_name
-        if a.allowed_ssh_cidr:
-            head["Ssh"]["AllowedIps"] = a.allowed_ssh_cidr
+    head["Ssh"] = {"AllowedIps": ssh_cidr}
+    if a.key_name:
+        head["Ssh"]["KeyName"] = a.key_name
 
     slurm_queues = []
     for q in queues:
@@ -196,6 +234,8 @@ def main():
     cfg = {
         "Region": a.region,
         "Image": {"Os": "alinux2023"},
+        # IMDSv2 only on every node (the ParallelCluster default since 3.7, stated explicitly)
+        "Imds": {"ImdsSupport": "v2.0"},
         "HeadNode": head,
         "Scheduling": {
             "Scheduler": "slurm",
@@ -208,6 +248,9 @@ def main():
             "StorageType": "FsxLustre",
             "FsxLustreSettings": {"FileSystemId": a.fsx_id},
         }],
+        # cluster logs (slurmctld, cfn-init, node bootstrap output, ...) go to CloudWatch Logs
+        "Monitoring": {"Logs": {"CloudWatch": {"Enabled": True, "RetentionInDays": a.log_retention_days,
+                                               "DeletionPolicy": "Retain"}}},
         "Tags": [{"Key": "workload", "Value": "wrf"}],
     }
     y = Y()

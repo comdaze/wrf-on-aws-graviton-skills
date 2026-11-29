@@ -92,10 +92,19 @@ import sys, json, ipaddress
 cidr = sys.argv[1]
 data = json.load(sys.stdin)
 node = ipaddress.ip_network(cidr) if cidr else None
-covered, via_sg = set(), False
+covered, via_sg, wide = set(), False, set()
+lustre = set([988] + list(range(1018, 1024)))
 for sg in data["SecurityGroups"]:
     for perm in sg.get("IpPermissions", []):
         proto = perm.get("IpProtocol")
+        lo, hi = (0, 65535) if proto in ("-1", None) else (perm.get("FromPort", 0), perm.get("ToPort", 65535))
+        hits_lustre = proto in ("tcp", "6", "-1") and any(lo <= p <= hi for p in lustre)
+        # sources broader than a private network (0.0.0.0/0, ::/0, public ranges) on the Lustre
+        # ports, or on every port, expose the file system beyond the VPC
+        for r in perm.get("IpRanges", []) + perm.get("Ipv6Ranges", []):
+            net = ipaddress.ip_network(r.get("CidrIp") or r.get("CidrIpv6"))
+            if (hits_lustre or proto == "-1") and (net.prefixlen == 0 or not net.is_private):
+                wide.add("%s:%s" % (sg.get("GroupId"), net))
         if proto not in ("tcp", "6", "-1"):
             continue
         src_ok = False
@@ -108,7 +117,6 @@ for sg in data["SecurityGroups"]:
             via_sg = True
         if not src_ok:
             continue
-        lo, hi = (0, 65535) if proto == "-1" else (perm.get("FromPort", 0), perm.get("ToPort", 65535))
         covered.update(range(lo, hi + 1))
 need = {"988": [988], "1018-1023": list(range(1018, 1024))}
 out = []
@@ -116,6 +124,7 @@ for name, ports in need.items():
     miss = [p for p in ports if p not in covered]
     out.append("%s=%s" % (name, "OK" if not miss else "MISSING:" + ",".join(map(str, miss))))
 out.append("via_sg=%d" % via_sg)
+out.append("wide=" + (",".join(sorted(wide)) or "none"))
 print(" ".join(out))
 PY
 )
@@ -139,6 +148,11 @@ else
         [[ "${sg_result}" == *"988=OK"* ]] && pass "FSx security groups allow TCP 988 from the node subnet" || fail "FSx security groups do not allow TCP 988 (${sg_result})"
         [[ "${sg_result}" == *"1018-1023=OK"* ]] && pass "FSx security groups allow TCP 1018-1023 from the node subnet" || fail "FSx security groups do not allow TCP 1018-1023 (${sg_result})"
         [[ "${sg_result}" == *"via_sg=1"* ]] && info "some rules use a source security group; membership of the node was not resolved"
+        if [[ "${sg_result}" == *"wide=none"* ]]; then
+            pass "no FSx security group rule opens the Lustre ports (or all traffic) beyond private networks"
+        else
+            fail "FSx security group rules open the Lustre ports or all traffic to public or any source: ${sg_result##*wide=}; use a security group ID as the source (references/fsx.md)"
+        fi
     fi
 fi
 

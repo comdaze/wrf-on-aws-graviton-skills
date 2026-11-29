@@ -24,8 +24,13 @@ submit() {
     done
     command -v sbatch >/dev/null || { echo "ERROR: run on the head node (sbatch not found)" >&2; exit 1; }
     [[ -x "${PREFIX}/scripts/wrf_verify.sh" ]] || { echo "ERROR: ${PREFIX}/scripts/wrf_verify.sh missing; build the stack first" >&2; exit 1; }
-    local dir="${PREFIX}/log/acceptance-$(date -u +%Y%m%dT%H%M%SZ)"
-    mkdir -p "${dir}"
+    # created by mktemp: a fresh directory owned by this user, so nobody else can have prepared
+    # (or later swap) the job script and the binary that run from it
+    [[ -d "${PREFIX}/log" && "$(stat -c %u "${PREFIX}/log")" == "$(id -u)" ]] ||
+        { echo "ERROR: ${PREFIX}/log must exist and belong to $(id -un) (the user who built the stack)" >&2; exit 1; }
+    local dir
+    dir=$(mktemp -d "${PREFIX}/log/acceptance-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")
+    chmod 0755 "${dir}"
     mapfile -t queues < <(sinfo -h -o '%R' | sort -u)
     for q in "${queues[@]}"; do
         sbatch --parsable -p "${q}" -N 1 --exclusive -J "accept-${q}" -o "${dir}/verify-${q}.out" \
@@ -45,7 +50,7 @@ submit() {
 source ${PREFIX}/scripts/env.sh 0 0 > /dev/null 2>&1
 set -x
 srun --ntasks-per-node=1 bash -c 'echo "\$(hostname -s) efa devices: \$(/opt/amazon/efa/bin/fi_info -p efa -t FI_EP_RDM 2>/dev/null | grep -c "provider: efa")"'
-cat > /tmp/efa_pingpong.c <<'SRC'
+cat > ${dir}/efa_pingpong.c <<'SRC'
 #include <mpi.h>
 #include <stdio.h>
 int main(int argc, char **argv) {
@@ -68,7 +73,7 @@ int main(int argc, char **argv) {
     MPI_Finalize(); return 0;
 }
 SRC
-mpicc -O2 /tmp/efa_pingpong.c -o ${dir}/efa_pingpong-${q}
+mpicc -O2 ${dir}/efa_pingpong.c -o ${dir}/efa_pingpong-${q}
 # force the OFI/EFA path: fails instead of silently falling back to TCP
 mpirun -np 2 --map-by node --mca pml cm --mca mtl ofi -x FI_PROVIDER=efa ${dir}/efa_pingpong-${q} && echo EFA_RUN_OK
 EOF

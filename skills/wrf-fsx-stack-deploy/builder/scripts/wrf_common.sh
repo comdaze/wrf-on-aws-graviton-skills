@@ -39,8 +39,8 @@ noahmp_commit_for()
 }
 
 # Fetch Noah-MP only when the source tree does not already contain it, at the commit the WRF
-# release pins. A version without a pinned commit stops the build unless
-# HPC_ALLOW_UNPINNED_SOURCES=1, which takes the tip of the release branch instead.
+# release pins. A version without a pinned commit stops the build unless noahmp-<version> is in
+# HPC_UNPINNED_SOURCES, which takes the tip of the release branch instead.
 ensure_noahmp()
 {
     local version=$1 commit url=https://github.com/NCAR/noahmp.git
@@ -52,12 +52,12 @@ ensure_noahmp()
     commit=$(noahmp_commit_for "${version}")
     if [ -z "${commit}" ]
     then
-	if [ "${HPC_ALLOW_UNPINNED_SOURCES}" != "1" ]
+	if ! unpinned_allowed "noahmp-${version}"
 	then
-	    echo "ERROR: no Noah-MP commit pinned for WRF ${version}; add it to noahmp_commit_for in scripts/wrf_common.sh, or set HPC_ALLOW_UNPINNED_SOURCES=1 to use the release branch tip"
+	    echo "ERROR: no Noah-MP commit pinned for WRF ${version}; add it to noahmp_commit_for in scripts/wrf_common.sh, or add noahmp-${version} to HPC_UNPINNED_SOURCES to use the release branch tip"
 	    return 1
 	fi
-	echo "WARNING: WRF ${version}: Noah-MP from the tip of its release branch, not pinned (HPC_ALLOW_UNPINNED_SOURCES=1)"
+	echo "WARNING: WRF ${version}: Noah-MP from the tip of its release branch, not pinned (noahmp-${version} in HPC_UNPINNED_SOURCES)"
 	git clone --branch release-v$(echo ${version} | awk -F. '{print $1"."$2}')-WRF "${url}" phys/noahmp
 	return
     fi

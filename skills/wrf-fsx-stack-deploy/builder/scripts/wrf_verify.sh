@@ -365,8 +365,16 @@ for exe in "${programs[@]}"; do
     fi
     bad=$(awk '/=> \// {print $3}' <<< "${out}" | while read -r lib; do allowed_lib "${lib}" || echo "${lib}"; done)
     forbidden=$(grep -E '/home/|/opt/amazon/openmpi|/tmp/' <<< "${out}" || true)
-    if [[ -n "${bad}${forbidden}" ]]; then
-        fail "${name}: libraries outside PREFIX and the OS image: ${bad} ${forbidden}"
+    # A library found through an empty or relative LD_LIBRARY_PATH entry (the current
+    # directory) is printed without "=> /path"; every dependency must resolve to an absolute path.
+    unattributed=$(awk '/not a dynamic executable|statically linked/ {next} $1 !~ /^linux-vdso/ && $1 !~ /^\// && !/=> \// {print $1}' <<< "${out}" | tr '\n' ' ')
+    # and none of them may be writable by anyone but root
+    writable=$(awk '/=> \// {print $3} $1 ~ /^\// {print $1}' <<< "${out}" | sort -u | while read -r lib; do
+        read -r uid mode < <(stat -L -c '%u %A' "${lib}" 2>/dev/null) || continue
+        [[ "${uid}" == 0 && "${mode:5:1}" != w && "${mode:8:1}" != w ]] || echo "${lib}"
+    done | tr '\n' ' ')
+    if [[ -n "${bad}${forbidden}${unattributed}${writable}" ]]; then
+        fail "${name}: libraries outside PREFIX and the OS image: ${bad} ${forbidden}${unattributed:+ not resolved to an absolute path: ${unattributed}}${writable:+ writable by non-root users: ${writable}}"
     else
         pass "${name}: all libraries from PREFIX, the OS image or /opt/amazon/efa"
     fi

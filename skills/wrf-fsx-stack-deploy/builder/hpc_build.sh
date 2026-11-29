@@ -102,7 +102,7 @@ check_prefix_filesystem()
 #   HPC_SRC_S3     s3:// prefix holding the archives listed in modules/sources.lock; each one is
 #                  copied into HPC_SRC_CACHE first. Only s3:GetObject on the prefix is needed (no
 #                  s3:ListBucket), which is what ParallelCluster S3Access grants to cluster nodes.
-# The pinned archives found in the cache are linked into the build directory, so the download_*
+# The pinned archives found in the cache are copied into the build directory, so the download_*
 # functions of their modules find them; nothing else is taken from the cache.
 seed_source_cache()
 {
@@ -130,7 +130,17 @@ seed_source_cache()
     then
 	return
     fi
-    # Only archives pinned in modules/sources.lock are taken from the cache, each checked now;
+    # Its files are built and installed as root: the cache must belong to root or the build user
+    # and not be writable by anyone else.
+    local cache_owner cache_mode
+    read -r cache_owner cache_mode < <(stat -L -c '%u %a' "${HPC_SRC_CACHE}")
+    if { [ "${cache_owner}" != 0 ] && [ "${cache_owner}" != "$(id -u)" ]; } || (( 8#${cache_mode} & 8#022 ))
+    then
+	echo "ERROR: HPC_SRC_CACHE=${HPC_SRC_CACHE} must belong to root or $(id -un) and not be group/world writable" | tee -a ${HPC_BUILD_LOG}
+	exit 1
+    fi
+    # Only archives pinned in modules/sources.lock are taken from the cache. Each is copied into
+    # the build directory and the copy is checked, so the bytes checked are the bytes extracted;
     # other files there are ignored. A cached archive that does not match stops the build
     # before anything is compiled (the cache file is left for the operator to replace).
     # Each module checks its archive again before extracting it.
@@ -139,7 +149,10 @@ seed_source_cache()
     do
 	case "${sha}" in ""|\#*) continue ;; esac
 	[ -f "${HPC_SRC_CACHE}/${name}" ] || continue
-	[ -e "${name}" ] || ln -s "${HPC_SRC_CACHE}/${name}" .
+	if [ ! -e "${name}" ]
+	then
+	    cp "${HPC_SRC_CACHE}/${name}" "${name}.part" && mv "${name}.part" "${name}" || { rm -f "${name}.part"; exit 1; }
+	fi
 	if ! verify_sources "${name}"
 	then
 	    echo "ERROR: ${HPC_SRC_CACHE}/${name} does not match modules/sources.lock; replace or delete it and rerun" | tee -a ${HPC_BUILD_LOG}
@@ -153,10 +166,24 @@ sha256_of()
     sha256sum "$1" | awk '{print $1}'
 }
 
-# Check archives against modules/sources.lock ("<sha256> <file> <url>" per line). Modules call
-# this with the exact archive they are about to extract. A file that is missing or not listed
-# stops the build, unless HPC_ALLOW_UNPINNED_SOURCES=1 (for a version that is not pinned yet).
-# A mismatch removes the file and stops the build.
+# HPC_UNPINNED_SOURCES: space-separated names that may be built without a pin, each one chosen
+# explicitly: an archive file name (e.g. WRF-4.6.1.tar.gz), noahmp-<WRF version>, or git (for
+# WRF/WPS/WRFDA version "git"). Everything else must match modules/sources.lock.
+unpinned_allowed()
+{
+    local item
+    for item in ${HPC_UNPINNED_SOURCES}
+    do
+	[ "${item}" == "$1" ] && return 0
+    done
+    return 1
+}
+
+# Check archives against modules/sources.lock ("<sha256> <file> <url>" per line) by content:
+# a file with the pinned sha256 is the pinned archive wherever it came from. Modules call this
+# with the exact archive they are about to extract. A file that is missing or not listed stops
+# the build unless its name is in HPC_UNPINNED_SOURCES. A mismatch removes the file and stops
+# the build.
 verify_sources()
 {
     local name expected actual
@@ -175,12 +202,12 @@ verify_sources()
 	expected=$(awk -v n="${name}" '$1 !~ /^#/ && $2 == n {print $1}' ../modules/sources.lock 2>/dev/null)
 	if [ -z "${expected}" ]
 	then
-	    if [ "${HPC_ALLOW_UNPINNED_SOURCES}" == "1" ]
+	    if unpinned_allowed "${name}"
 	    then
-		echo "WARNING: ${name} is not pinned in modules/sources.lock; using it unchecked (HPC_ALLOW_UNPINNED_SOURCES=1)" | tee -a ${HPC_BUILD_LOG}
+		echo "WARNING: ${name} is not pinned in modules/sources.lock; using it unchecked (listed in HPC_UNPINNED_SOURCES)" | tee -a ${HPC_BUILD_LOG}
 		continue
 	    fi
-	    echo "ERROR: no sha256 pinned for ${name} in modules/sources.lock. Add \"<sha256> ${name} <url>\" there, or set HPC_ALLOW_UNPINNED_SOURCES=1 to build it unchecked." | tee -a ${HPC_BUILD_LOG}
+	    echo "ERROR: no sha256 pinned for ${name} in modules/sources.lock. Add \"<sha256> ${name} <url>\" there, or add ${name} to HPC_UNPINNED_SOURCES to build it unchecked." | tee -a ${HPC_BUILD_LOG}
 	    return 1
 	fi
 	actual=$(sha256_of "${name}")
@@ -372,8 +399,7 @@ install_sys_scripts()
     # hpc_build.sh itself runs as root); not writable by other users inside the shared prefix
     sudo install -d -o "$(id -un)" -m 0755 ${PREFIX}/log ${PREFIX}/spooler
     sudo mkdir -p ${PREFIX}/scripts
-    sed s"%XXPREFIXXX%${PREFIX}%g" ../scripts/env_template.sh > /tmp/env.sh
-    sudo install -m 755 -D -t ${PREFIX}/scripts /tmp/env.sh
+    install_rendered_script ../scripts/env_template.sh ${PREFIX}/scripts/env.sh || exit 1
     sudo install -m 755 -D -t ${PREFIX}/scripts ../scripts/compiler.sh
     sudo install -m 755 -D -t ${PREFIX}/scripts ../scripts/mpi_settings.sh
     sudo install -m 755 -D -t ${PREFIX}/scripts ../scripts/wrf_verify.sh
@@ -383,21 +409,32 @@ install_sys_scripts()
 }
 
 
+# Render a template with PREFIX and install it root-owned. The rendered copy goes to a file
+# that mktemp creates exclusively, so nothing another user put under a fixed /tmp name is
+# ever installed by root.
+install_rendered_script()
+{
+    local tmp rc=0
+    tmp=$(mktemp) || return 1
+    sed s"%XXPREFIXXX%${PREFIX}%g" "$1" > "${tmp}" && \
+	sudo install -m 755 -o root -g root -D "${tmp}" "$2" || rc=1
+    rm -f "${tmp}"
+    [ ${rc} -eq 0 ] || echo "ERROR: could not install $2" 1>&2
+    return ${rc}
+}
+
 install_module_script()
 {
     if [ -f ../scripts/submit_${module}_${SARCH}_template.${1} ]
     then
-	sed s"%XXPREFIXXX%${PREFIX}%g" ../scripts/submit_${module}_${SARCH}_template.${1} > /tmp/submit_${module}_${SARCH}.${1}
-	sudo install -m 755 -D -t ${PREFIX}/scripts /tmp/submit_${module}_${SARCH}.${1}
+	install_rendered_script ../scripts/submit_${module}_${SARCH}_template.${1} ${PREFIX}/scripts/submit_${module}_${SARCH}.${1} || exit 1
     fi
 
     if [ -f ../scripts/submit_${module}_template.${1} ]
     then
-	sed s"%XXPREFIXXX%${PREFIX}%g" ../scripts/submit_${module}_template.${1} > /tmp/submit_${module}.${1}
-	sudo install -m 755 -D -t ${PREFIX}/scripts /tmp/submit_${module}.${1}
+	install_rendered_script ../scripts/submit_${module}_template.${1} ${PREFIX}/scripts/submit_${module}.${1} || exit 1
     fi
 }
-
 check_and_uninstall_gcc10()
 {
     if [ ${GCC10_INSTALLED} -eq 1 ] && ([ "${HPC_COMPILER}" == "clang" ] ||  [ "${HPC_COMPILER}" == "armclang" ] || [ "${HPC_COMPILER}" == "amdclang" ])
@@ -494,6 +531,8 @@ main()
 	then
 	    export LD_LIBRARY_PATH=/opt/amazon/efa/lib64:${LD_LIBRARY_PATH}
 	fi
+	# only absolute entries (an empty one would mean the current directory)
+	export LD_LIBRARY_PATH=$(printf '%s' "${LD_LIBRARY_PATH}" | tr ':' '\n' | grep '^/' | paste -sd: -)
 
 	build_hpc_module ${MODULES} ${TARGET_MODULE_VERSION}
     fi
@@ -535,7 +574,7 @@ hpc_builder_help()
     echo "  HPC_OPT_PROFILE=ieee|fast  WRF/WRFDA flags on aarch64 GNU: -O3 -mcpu (default) or -Ofast + ArmPL (needs ulimit -s unlimited)"
     echo "  HPC_SRC_CACHE=<dir>        source archives to use instead of downloading"
     echo "  HPC_SRC_S3=s3://bucket/p   copy the archives in modules/sources.lock from this prefix into HPC_SRC_CACHE first"
-    echo "  HPC_ALLOW_UNPINNED_SOURCES=1  build archives that have no sha256 in modules/sources.lock"
+    echo "  HPC_UNPINNED_SOURCES=\"<name> ...\"  archives (or noahmp-<ver>, git) allowed without a sha256 pin"
     echo "  HPC_SYSTEM_UPDATE=1        run dnf/yum update before installing packages (off by default)"
     echo "  HPC_ALLOW_LOCAL_PREFIX=1   allow a PREFIX under /fsx when /fsx is not FSx for Lustre"
     exit -1
@@ -580,7 +619,14 @@ while getopts 'p:c:m:M:i:lLh' OPT; do
         p) PREFIX="$OPTARG";;
 	c) HPC_USE_VENDOR_COMPILER=false; HPC_COMPILER="$OPTARG";;
         i) HPC_MPI="$OPTARG";;
-        m) HPC_MODULE="$OPTARG";;
+        m) HPC_MODULE="$OPTARG"
+	   # the module name becomes file names and is sourced: only names of shipped modules
+	   if [[ ! "${HPC_MODULE}" =~ ^[A-Za-z0-9][A-Za-z0-9_.+-]*$ ]] || [ ! -f "$(dirname "$0")/modules/${HPC_MODULE}.sh" ]
+	   then
+	       echo "Unknown module: ${HPC_MODULE} (see ./hpc_build.sh -l)"
+	       exit 1
+	   fi
+	   ;;
         M) MODULE_VERSION="$OPTARG";;
 	l) LIST_MODULE=1;;
 	L) LIST_INSTALLED=1;;

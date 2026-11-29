@@ -31,6 +31,10 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 [[ $(id -u) -eq 0 ]] || { echo "run as root (ParallelCluster custom actions do)" >&2; exit 2; }
+# The values end up in /etc/fstab and in commands run as root: accept plain names only.
+[[ "${PREFIX}" =~ ^/[A-Za-z0-9._/-]+$ && "${PREFIX}" != *..* ]] || { echo "invalid --prefix: ${PREFIX}" >&2; exit 2; }
+[[ -z "${FSX_DNS}" || "${FSX_DNS}" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "invalid --fsx-dns: ${FSX_DNS}" >&2; exit 2; }
+[[ -z "${FSX_MOUNTNAME}" || "${FSX_MOUNTNAME}" =~ ^[A-Za-z0-9]+$ ]] || { echo "invalid --mountname: ${FSX_MOUNTNAME}" >&2; exit 2; }
 log() { echo "[node-bootstrap] $*"; }
 
 # Runtime packages: environment-modules for env.sh, the rest for WRF/WPS run scripts.
@@ -84,8 +88,10 @@ if [[ -z "${wrf}" ]]; then
     log "WARN: no WRF build under ${PREFIX}/aarch64 yet"
     (( REQUIRE_STACK )) && exit 1 || exit 0
 fi
+# values are passed as arguments, never parsed as shell code
 if env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin bash --noprofile --norc -c \
-        "source '${PREFIX}/scripts/env.sh' 0 0 >/dev/null 2>&1 && command -v mpirun >/dev/null && ! ldd '${wrf}' | grep -q 'not found'"; then
+        'source "$1/scripts/env.sh" 0 0 >/dev/null 2>&1 && command -v mpirun >/dev/null && ! ldd "$2" | grep -q "not found"' \
+        _ "${PREFIX}" "${wrf}"; then
     log "stack loads: ${wrf}"
 else
     log "WARN: ${PREFIX}/scripts/env.sh 0 0 does not load a working stack for ${wrf}"

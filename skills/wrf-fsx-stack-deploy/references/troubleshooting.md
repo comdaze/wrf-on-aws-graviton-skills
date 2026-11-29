@@ -19,7 +19,9 @@
 | 以 root 跑 mpirun 失败 | 用普通用户；`wrf_verify.sh` 检测到 root 会自动允许并给 WARN |
 | 重启后 `/fsx` 不见了 | FSx 没写进 fstab：`node-bootstrap.sh --fsx-dns ... --mountname ...`，集群节点用 ParallelCluster SharedStorage |
 | `wrf_verify.sh` 报 CPU 不兼容 | 栈按更新一代的 Graviton 编译，在当前节点上不能运行，用 `HPC_CPU_TARGET` 重编 |
-| `no sha256 pinned for <包名> in modules/sources.lock` | 选了 `sources.lock` 里没有的版本。把该包的 SHA256 登记进去（改 aws-hpc-builder 后用 `tools/sync-builder.sh` 同步），或在确认来源可信后设 `HPC_ALLOW_UNPINNED_SOURCES=1` |
+| `no sha256 pinned for <包名> in modules/sources.lock` | 选了 `sources.lock` 里没有的版本。把该包的 SHA256 登记进去（改 aws-hpc-builder 后用 `tools/sync-builder.sh` 同步），或在确认来源可信后把该包文件名加进 `HPC_UNPINNED_SOURCES` |
+| `HPC_SRC_CACHE=... must belong to root or <用户>` | 源码缓存目录能被其他用户写，里面的包会以 root 编译安装。改成 root 或编译用户所有、权限 0755 |
+| `... is not a directory owned by <用户> (or is a symlink)` | 编译目录 `HPC_BUILD_WORKDIR` 被别人预先建好或是符号链接。删除后重试，或换一个自己的目录 |
 
 ## 中国区下载
 - 直连 GitHub 和 Arm 官网只有 20–60 KB/s，2 GB 的编译器包要几个小时。

@@ -6,7 +6,9 @@
 #       where NCAR's site is fast (a global-region EC2 instance or a laptop), optionally upload
 #   stage-data.sh stage [--with-conus12km] [--from s3://bucket/prefix]
 #       on the cluster (head node): copy the archives to WRF_DATA (default /fsx/wrf-data),
-#       check them and unpack. Without --from it downloads from NCAR directly.
+#       check them and unpack. Without --from it downloads from NCAR directly. Each archive is
+#       unpacked into a fresh directory and marked with its checksum; an existing directory of
+#       the same name that this script did not unpack from the checked archive stops the run.
 #
 # Archives (NCAR, checked 2026-11-27):
 #   matthew_1deg.tar.gz             167 MB  Hurricane Matthew GFS 1 degree, 2016-10-06/08
@@ -17,15 +19,22 @@ set -Eeuo pipefail
 CMD=${1:-}
 shift || true
 WITH_CONUS=0
-S3=
+UPLOAD_S3=
+FROM_S3=
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --with-conus12km) WITH_CONUS=1; shift ;;
-        --upload|--from) S3=${2%/}; shift 2 ;;
+        --upload) UPLOAD_S3=${2%/}; shift 2 ;;
+        --from) FROM_S3=${2%/}; shift 2 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
-[[ -z "${S3}" || "${S3}" =~ ^s3://[a-z0-9.-]+(/.*)?$ ]] || { echo "not an s3:// URI: ${S3}" >&2; exit 2; }
+for u in "${UPLOAD_S3}" "${FROM_S3}"; do
+    [[ -z "${u}" || "${u}" =~ ^s3://[a-z0-9][a-z0-9.-]+(/[A-Za-z0-9!_.*\'()/-]*)?$ ]] || { echo "not an s3:// URI: ${u}" >&2; exit 2; }
+done
+# --upload writes to S3 and belongs to fetch; --from only reads and belongs to stage
+[[ -z "${FROM_S3}" || "${CMD}" == stage ]] || { echo "--from is only valid with stage" >&2; exit 2; }
+[[ -z "${UPLOAD_S3}" || "${CMD}" == fetch ]] || { echo "--upload is only valid with fetch" >&2; exit 2; }
 
 FILES=(
     "2d5587f1b8c65c684e49ae4cdbbdfc8f14b99250c35fbd640502f2169afa7c7f matthew_1deg.tar.gz https://www2.mmm.ucar.edu/wrf/TUTORIAL_DATA/matthew_1deg.tar.gz"
@@ -43,8 +52,8 @@ get_one() {   # sha name url dir
         echo "OK (cached)  ${name}"; return
     fi
     tmp="${dir}/${name}.part"
-    if [[ -n "${S3}" && "${CMD}" == stage ]]; then
-        aws s3 cp --only-show-errors "${S3}/${name}" "${tmp}" || { rm -f "${tmp}"; echo "FAIL         ${name}: aws s3 cp from ${S3} failed" >&2; exit 1; }
+    if [[ -n "${FROM_S3}" ]]; then
+        aws s3 cp --only-show-errors "${FROM_S3}/${name}" "${tmp}" || { rm -f "${tmp}"; echo "FAIL         ${name}: aws s3 cp from ${FROM_S3} failed" >&2; exit 1; }
     else
         curl -fL --retry 3 -sS -o "${tmp}" "${url}" || { rm -f "${tmp}"; echo "FAIL         ${name}: download failed" >&2; exit 1; }
     fi
@@ -60,8 +69,9 @@ case "${CMD}" in
         for e in "${FILES[@]}"; do
             read -r sha name url <<< "${e}"
             get_one "${sha}" "${name}" "${url}" "${OUT_DIR}"
-            if [[ -n "${S3}" ]]; then
-                aws s3 cp --only-show-errors "${OUT_DIR}/${name}" "${S3}/${name}" && echo "S3 OK        ${name}"
+            if [[ -n "${UPLOAD_S3}" ]]; then
+                echo "uploading    ${name} -> ${UPLOAD_S3}/${name}"
+                aws s3 cp --only-show-errors "${OUT_DIR}/${name}" "${UPLOAD_S3}/${name}" && echo "S3 OK        ${name}"
             fi
         done
         ;;
@@ -72,14 +82,29 @@ case "${CMD}" in
             read -r sha name url <<< "${e}"
             get_one "${sha}" "${name}" "${url}" "${WRF_DATA}/archives"
             # head closes the pipe early; that SIGPIPE must not abort the script
-            top=$(set +o pipefail; tar tzf "${WRF_DATA}/archives/${name}" 2>/dev/null | head -n1 | cut -d/ -f1)
-            [[ -n "${top}" ]] || { echo "FAIL         ${name}: cannot list the archive" >&2; exit 1; }
-            if [[ -d "${WRF_DATA}/${top}" ]]; then
-                echo "unpacked     ${WRF_DATA}/${top}"
-            else
-                tar xzf "${WRF_DATA}/archives/${name}" -C "${WRF_DATA}"
-                echo "unpacked     ${WRF_DATA}/${top}"
+            top=$(set +o pipefail; tar tzf "${WRF_DATA}/archives/${name}" 2>/dev/null | head -n1 | sed 's|^\./||' | cut -d/ -f1)
+            [[ "${top}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "FAIL         ${name}: unexpected top directory '${top}'" >&2; exit 1; }
+            dest=${WRF_DATA}/${top}
+            stamp="${sha}  ${name}"
+            if [[ -e "${dest}" || -L "${dest}" ]]; then
+                # reuse only a tree this user unpacked from exactly this archive
+                if [[ -d "${dest}" && ! -L "${dest}" && "$(stat -c %u "${dest}")" == "$(id -u)" &&
+                      "$(cat "${dest}/.staged-from" 2>/dev/null)" == "${stamp}" ]]; then
+                    echo "unpacked     ${dest} (already, from the checked ${name})"
+                    continue
+                fi
+                echo "FAIL         ${dest} exists but was not unpacked by this script from the checked ${name}; remove it and rerun" >&2
+                exit 1
             fi
+            # unpack into a private directory, require exactly the expected top directory, then move it in
+            unpack=$(mktemp -d "${WRF_DATA}/.unpack-XXXXXX")
+            tar --no-same-owner -xzf "${WRF_DATA}/archives/${name}" -C "${unpack}"
+            entries=$(ls -A "${unpack}")
+            [[ "${entries}" == "${top}" ]] || { rm -rf "${unpack}"; echo "FAIL         ${name}: expected only ${top}/ in the archive, found: $(echo ${entries} | cut -c1-200)" >&2; exit 1; }
+            mv "${unpack}/${top}" "${dest}"
+            rmdir "${unpack}"
+            echo "${stamp}" > "${dest}/.staged-from"
+            echo "unpacked     ${dest}"
         done
         chmod -R a+rX "${WRF_DATA}"
         ;;

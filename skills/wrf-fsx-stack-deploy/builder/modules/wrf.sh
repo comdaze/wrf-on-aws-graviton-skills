@@ -57,6 +57,7 @@ download_wrf() {
     echo "zzz *** $(date) *** Downloading source code ${WRF_SRC}"
     if [ "${WRF_VERSION}" == "git" ]
     then
+	unpinned_allowed git || { echo "ERROR: WRF_VERSION=git clones an unpinned tree; add git to HPC_UNPINNED_SOURCES"; return 1; }
 	git clone https://github.com/wrf-model/WRF.git
 	return $?
     else
@@ -72,10 +73,10 @@ download_wrf() {
 	else
             if [ ${WRF_MAJOR_VERSION} -gt 3 ]
 	    then
-	        curl --retry 3 -JLOk "https://github.com/wrf-model/WRF/archive/refs/tags/v${WRF_VERSION}.tar.gz"
+	        curl --retry 3 -JLO "https://github.com/wrf-model/WRF/archive/refs/tags/v${WRF_VERSION}.tar.gz"
 		return $?
 	    else 
-	        curl --retry 3 -JLOk "https://github.com/wrf-model/WRF/archive/refs/tags/V${WRF_VERSION}.tar.gz"
+	        curl --retry 3 -JLO "https://github.com/wrf-model/WRF/archive/refs/tags/V${WRF_VERSION}.tar.gz"
 		return $?
 	    fi
        	fi
