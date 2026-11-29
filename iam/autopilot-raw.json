@@ -1,0 +1,90 @@
+{
+  "Policies": [
+    {
+      "Policy": {
+        "Id": "IamPolicyAutopilot",
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": [
+              "ec2:DescribeAvailabilityZones",
+              "ec2:DescribeImages",
+              "ec2:DescribeKeyPairs",
+              "ec2:DescribePlacementGroups"
+            ],
+            "Resource": [
+              "*"
+            ]
+          },
+          {
+            "Effect": "Allow",
+            "Action": [
+              "iam:GetInstanceProfile"
+            ],
+            "Resource": [
+              "arn:aws-cn:iam::<ACCOUNT_ID>:instance-profile/*"
+            ]
+          },
+          {
+            "Effect": "Allow",
+            "Action": [
+              "kms:Decrypt"
+            ],
+            "Resource": [
+              "arn:aws-cn:kms:<REGION>:<ACCOUNT_ID>:key/*"
+            ],
+            "Condition": {
+              "StringEquals": {
+                "kms:ViaService": [
+                  "secretsmanager.<REGION>.amazonaws.com",
+                  "ssm.<REGION>.amazonaws.com"
+                ]
+              }
+            }
+          },
+          {
+            "Effect": "Allow",
+            "Action": [
+              "s3:GetBucketLocation"
+            ],
+            "Resource": [
+              "arn:aws-cn:s3:::*",
+              "arn:aws-cn:s3:<REGION>:<ACCOUNT_ID>:accesspoint/*"
+            ]
+          },
+          {
+            "Effect": "Allow",
+            "Action": [
+              "secretsmanager:DescribeSecret",
+              "secretsmanager:GetSecretValue"
+            ],
+            "Resource": [
+              "arn:aws-cn:secretsmanager:<REGION>:<ACCOUNT_ID>:secret:*"
+            ]
+          },
+          {
+            "Effect": "Allow",
+            "Action": [
+              "ssm:GetParameter"
+            ],
+            "Resource": [
+              "arn:aws-cn:ssm:<REGION>:<ACCOUNT_ID>:parameter/*"
+            ]
+          }
+        ]
+      },
+      "PolicyType": "Identity"
+    }
+  ],
+  "Warnings": [
+    {
+      "WarningType": "WildcardResource",
+      "Location": {
+        "PolicyIndex": 0,
+        "StatementIndex": 0
+      },
+      "Message": "Statement could not be scoped to specific resources and uses Resource \"*\". Review whether broad resource access is intended."
+    }
+  ]
+}
