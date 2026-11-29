@@ -8,8 +8,8 @@
 #   AWS_REGION   region (required)
 #   AWS_PROFILE  CLI profile (optional; the aws CLI reads it from the environment)
 #   WRF_VERSION  default 4.6.0
-#   MIN_FREE_GB  minimum free space on a mounted /fsx, default 100. The whole software
-#                stack is about 7.5 GB; with the compiler package and build intermediates
+#   MIN_FREE_GB  minimum free space on a mounted /fsx, default 100. The Arm compiler takes
+#                about 5 GB and the WRF stack about 1.2 GB; with source archives and build intermediates
 #                about 30 GB. The default leaves headroom for sources, logs and test cases.
 #   ALLOW_SCRATCH  set to 1 to downgrade SCRATCH_1/SCRATCH_2 from FAIL to WARN
 set -uo pipefail
@@ -170,10 +170,10 @@ if findmnt -t lustre /fsx >/dev/null 2>&1; then
     else
         info "FSx is not empty: ${entries} top-level entries besides lost+found, used $((used_b / 1073741824)) GiB"
     fi
-    if [[ -e "/fsx/wrf-stack/${WRF_VERSION}" ]]; then
-        warn "/fsx/wrf-stack/${WRF_VERSION} already exists; do not overwrite it. Use another PREFIX or confirm before rebuilding"
+    if grep -qs -- "-wrf-${WRF_VERSION}\$" /fsx/aarch64/.world; then
+        warn "WRF ${WRF_VERSION} is already installed under /fsx/aarch64 ($(grep -- "-wrf-${WRF_VERSION}\$" /fsx/aarch64/.world | tr '\n' ' ')); verify it instead of rebuilding"
     else
-        pass "/fsx/wrf-stack/${WRF_VERSION} does not exist yet"
+        pass "WRF ${WRF_VERSION} is not installed under /fsx/aarch64 yet"
     fi
 else
     info "/fsx is not mounted on this host; capacity, emptiness and existing-stack checks skipped. Mount FSx and rerun on the node."

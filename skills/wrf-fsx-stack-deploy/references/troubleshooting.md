@@ -1,35 +1,30 @@
 # 常见问题
 
 ## 编译
-| 现象 | 处理 |
+| 现象 | 原因和处理 |
 |--|--|
-| WPS 在 aarch64 上找不到平台配置 | `build.sh` 会给 `arch/configure.defaults` 的 gfortran 段加上 aarch64 |
-| WPS 或 OBSGRID 链接 NetCDF 失败 | 链接顺序要写成 `-lnetcdff -lnetcdf` |
-| GCC 10+ 报 argument mismatch | 加 `-fallow-argument-mismatch` |
-| Open MPI 的 OFI 模块与 AMI 里的新版 libfabric 不兼容 | 用 `--without-libfabric` 编译；c8g.16xlarge 本来就没有 EFA |
-| 版本号写成 4.6，导致下载失败 | 写完整三段，例如 4.6.0 |
+| `ERROR: run hpc_build.sh as a regular user ...` | 用 ec2-user 等普通用户运行。ACfL 安装器用 root 会注册 RPM，同一台机器给第二个目录安装时会删掉第一份编译器 |
+| `ERROR: ... the C compiler is /usr/bin/gcc` | 模块环境没加载到 FSx 上的 Arm 编译器，检查 `${PREFIX}/aarch64/opt/modulefiles` 和 `module avail` |
+| `... is not a valid libtool archive` | 编译器的 `.la` 文件指向不存在的路径，通常是被 root 安装或重装破坏，删除 `${PREFIX}/aarch64/opt` 后用普通用户重装 |
+| `ERROR: checksum mismatch for <file>` | 缓存或下载的源码包和 `modules/sources.lock` 不一致，删掉后重新从 S3 或上游取 |
+| WRFDA 报 `No rule to make target 'md_calls.m4'` | 并行编译的已知问题，构建会自动补跑；补跑仍失败再看日志的第一处错误 |
+| WRF/WPS/WRFDA 报找不到可执行文件 | `./compile` 失败时不一定返回非零，看 hpc_build 日志里该模块的第一处 `Error` |
 
 ## 运行和验收
-| 现象 | 处理 |
+| 现象 | 原因和处理 |
 |--|--|
-| 以 root 跑 mpirun 失败（SSM 默认是 root） | 改用 ec2-user；`verify.sh` 检测到 root 时会自动加 `--allow-run-as-root` |
-| 重启后 `/fsx` 消失，软件栈像是丢了 | FSx 没写进 fstab，重新挂载并写入 fstab |
-| ldd 显示 not found | 检查 RPATH 和 `env.sh` 里的路径 |
+| WRF 报 `error opening wrfinput_d01 ... ierr=-1021` | NetCDF 不支持 NetCDF-4（没启用 HDF5）。`nc-config --has-hdf5` 必须是 yes；用旧版 hpc_build 编的栈要重编 NetCDF-C 及以上 |
+| wrf.exe 第一步就段错误（signal 11） | `fast` 配置在 8–10 MB 栈限制下会崩：作业里 `ulimit -s unlimited`，节点用 `node-bootstrap.sh --stack-unlimited`；或改用 `ieee` |
+| 以 root 跑 mpirun 失败 | 用普通用户；`wrf_verify.sh` 检测到 root 会自动允许并给 WARN |
+| 重启后 `/fsx` 不见了 | FSx 没写进 fstab：`node-bootstrap.sh --fsx-dns ... --mountname ...`，集群节点用 ParallelCluster SharedStorage |
+| `wrf_verify.sh` 报 CPU 不兼容 | 栈按更新一代的 Graviton 编译，在当前节点上不能运行，用 `HPC_CPU_TARGET` 重编 |
 
 ## 中国区下载
-- 直连 GitHub 或 Arm 官网只有 20–60 KB/s。2 GB 的编译器包按这个速度要好几个小时。
-- 做法：
-  1. 在海外区域的 EC2 或本机运行 `scripts/fetch-sources.sh --with-compiler --upload`。它按 `versions.lock` 下载、校验 SHA256，再传到目标区域的私有 S3（`S3_SRC_URI`）。在海外 EC2 上下载 2 GB 的编译器包大约 2–3 分钟。
-  2. 编译机上设置 `S3_SRC_URI`，`build.sh` 会用 `aws s3 cp` 拉取。实例角色没有 S3 权限时，用预签名 URL（`ARM_ARCHIVE_URL`）或提前放进 `SRC_CACHE`。
-- 用户本机已有的源码包可以放进 `OUT_DIR`，`fetch-sources.sh` 校验通过后就不再下载。
-- WRF 必须用 release 附件 `releases/download/v4.6.0/v4.6.0.tar.gz`。GitHub 按 tag 自动打包的 tarball 校验值不同，会被拒绝。
+- 直连 GitHub 和 Arm 官网只有 20–60 KB/s，2 GB 的编译器包要几个小时。
+- 在海外 EC2 或本机运行 fork 里的 `scripts/fetch_sources.sh --with-compiler --upload`，再用 `HPC_SRC_S3` 编译。
+- WRF 必须用 release 附件（带 Noah-MP），GitHub 按 tag 自动打包的 tarball 校验值不同，会被拒绝。
 
 ## 不要做的事
-- 不要先编到本地盘再拷到 FSx，绝对路径会失效。
-- 不要原样运行 aws-hpc-builder 的模块脚本，原因有三：
-  - 会对整机做 sudo 系统更新
-  - WPS 硬编码了 WRF 4.5.2
-  - Open MPI 4.1.6 的 OFI 与 AMI 里的新版 libfabric 不兼容
-
-  正确做法是用本 skill 的包装脚本，只沿用它的依赖版本。
-- 不要覆盖已存在的版本目录。
+- 不要先编到本地盘再拷到 FSx：RPATH、MPI wrapper、`.la` 都是绝对路径。
+- 不要在 ParallelCluster 节点上执行 `dnf update`：内核可能和 Lustre 客户端、EFA 驱动不匹配。
+- 不要覆盖已有的版本，先验收或换 PREFIX。

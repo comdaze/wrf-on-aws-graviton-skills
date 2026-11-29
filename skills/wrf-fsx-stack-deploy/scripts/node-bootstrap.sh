@@ -1,43 +1,78 @@
 #!/bin/bash
+# Node setup for a WRF stack shared from FSx for Lustre (built by aws-hpc-builder under PREFIX).
+# Use it as the ParallelCluster CustomActions.OnNodeConfigured script of the head node and the
+# compute queues, or run it once with sudo on a standalone node. It installs only the few
+# runtime packages the stack uses, never updates the OS, and does not fail the node when the
+# stack has not been built yet (unless --require-stack).
+#
+# Options (ParallelCluster passes CustomActions Args as these arguments):
+#   --prefix <dir>          stack prefix (default /fsx)
+#   --fsx-dns <name>        mount FSx at /fsx and add it to /etc/fstab when /fsx is not mounted
+#   --mountname <name>      FSx MountName, required with --fsx-dns
+#   --stack-unlimited       allow jobs to raise the stack limit to unlimited (needed only by
+#                           stacks built with HPC_OPT_PROFILE=fast)
+#   --require-stack         exit non-zero when the stack does not load (for acceptance runs)
 set -euo pipefail
 
-# ParallelCluster CustomActions.OnNodeConfigured script for AL2023 arm64 nodes.
-# It installs only small runtime/support packages. It does not update the OS.
-dnf install -y \
-    libtirpc \
-    tcsh \
-    time \
-    perl \
-    which \
-    findutils
+PREFIX=/fsx
+FSX_DNS=
+FSX_MOUNTNAME=
+STACK_UNLIMITED=0
+REQUIRE_STACK=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --prefix) PREFIX=$2; shift 2 ;;
+        --fsx-dns) FSX_DNS=$2; shift 2 ;;
+        --mountname) FSX_MOUNTNAME=$2; shift 2 ;;
+        --stack-unlimited) STACK_UNLIMITED=1; shift ;;
+        --require-stack) REQUIRE_STACK=1; shift ;;
+        *) echo "unknown argument: $1" >&2; exit 2 ;;
+    esac
+done
+[[ $(id -u) -eq 0 ]] || { echo "run as root (ParallelCluster custom actions do)" >&2; exit 2; }
+log() { echo "[node-bootstrap] $*"; }
 
-WRF_VERSION=${WRF_VERSION:-4.6.0}
-PREFIX=${PREFIX:-/fsx/wrf-stack/${WRF_VERSION}}
+# Runtime packages: environment-modules for env.sh, the rest for WRF/WPS run scripts.
+pkgs="environment-modules libtirpc tcsh time perl which findutils"
+missing=$(for p in ${pkgs}; do rpm -q "${p}" >/dev/null 2>&1 || echo "${p}"; done)
+if [[ -n "${missing}" ]]; then
+    log "installing: ${missing}"
+    dnf install -y ${missing}
+fi
 
-# Persist the FSx for Lustre mount so it comes back after a reboot, then mount it.
-# FSX_DNS (file system DNS name) and FSX_MOUNTNAME are required
-# unless /fsx is already mounted and listed in /etc/fstab.
-FSTAB_LINE="${FSX_DNS:-}@tcp:/${FSX_MOUNTNAME:-} /fsx lustre _netdev,noatime,flock 0 0"
-if ! grep -qE '^[^#].*[[:space:]]/fsx[[:space:]]+lustre[[:space:]]' /etc/fstab; then
-    : "${FSX_DNS:?set FSX_DNS to the FSx for Lustre DNS name}"
-    : "${FSX_MOUNTNAME:?set FSX_MOUNTNAME to the FSx for Lustre mount name}"
+# Mount FSx only when asked and not already mounted (ParallelCluster SharedStorage mounts it
+# before this script runs).
+if ! findmnt -n -t lustre /fsx >/dev/null 2>&1 && [[ -n "${FSX_DNS}" ]]; then
+    [[ -n "${FSX_MOUNTNAME}" ]] || { echo "--fsx-dns needs --mountname" >&2; exit 2; }
     rpm -q lustre-client >/dev/null 2>&1 || dnf install -y lustre-client
     mkdir -p /fsx
-    echo "${FSTAB_LINE}" >> /etc/fstab
+    if ! grep -qE '^[^#]\S+[[:space:]]+/fsx[[:space:]]+lustre[[:space:]]' /etc/fstab; then
+        echo "${FSX_DNS}@tcp:/${FSX_MOUNTNAME} /fsx lustre _netdev,noatime,flock 0 0" >> /etc/fstab
+        log "added /fsx to /etc/fstab"
+    fi
+    mount /fsx
 fi
-findmnt -t lustre /fsx >/dev/null 2>&1 || mount /fsx
+if ! findmnt -n -t lustre /fsx >/dev/null 2>&1; then
+    log "WARN: /fsx is not an FSx for Lustre mount"
+    (( REQUIRE_STACK )) && exit 1 || exit 0
+fi
 
-findmnt -t lustre /fsx >/dev/null 2>&1 || {
-    echo "ERROR: FSx for Lustre must be mounted at /fsx before this script runs" >&2
-    exit 1
-}
+if (( STACK_UNLIMITED )); then
+    echo '* - stack unlimited' > /etc/security/limits.d/90-wrf-stack.conf
+    log "stack limit may be raised to unlimited (new logins and jobs)"
+fi
 
-test -r "${PREFIX}/env.sh" || {
-    echo "ERROR: ${PREFIX}/env.sh is missing" >&2
-    exit 1
-}
-
-# Verify that the shared stack can initialize without user dotfiles.
-env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin PREFIX="${PREFIX}" WRF_VERSION="${WRF_VERSION}" \
-    bash --noprofile --norc -c \
-    'source "${PREFIX}/env.sh" && test -x "$WRF_DIR/main/wrf.exe"'
+# Check that the shared stack loads in a clean shell without user dotfiles.
+wrf=$(ls -d "${PREFIX}"/aarch64/*/*/WRF-*/main/wrf.exe 2>/dev/null | sort -V | tail -n1 || true)
+if [[ -z "${wrf}" ]]; then
+    log "WARN: no WRF build under ${PREFIX}/aarch64 yet"
+    (( REQUIRE_STACK )) && exit 1 || exit 0
+fi
+if env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin bash --noprofile --norc -c \
+        "source '${PREFIX}/scripts/env.sh' 0 0 >/dev/null 2>&1 && command -v mpirun >/dev/null && ! ldd '${wrf}' | grep -q 'not found'"; then
+    log "stack loads: ${wrf}"
+else
+    log "WARN: ${PREFIX}/scripts/env.sh 0 0 does not load a working stack for ${wrf}"
+    (( REQUIRE_STACK )) && exit 1
+fi
+exit 0

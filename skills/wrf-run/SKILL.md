@@ -1,0 +1,77 @@
+---
+name: wrf-run
+description: >-
+  Run and validate WRF 4.6 workloads on an AWS ParallelCluster cluster of AWS Graviton4
+  (c8g) nodes whose WRF stack is shared from FSx for Lustre at /fsx, including AWS China
+  regions. Stages public NCAR data (Hurricane Matthew tutorial case, WPS static data, CONUS
+  12 km benchmark), runs WPS, real.exe and wrf.exe through Slurm, measures time per step
+  and node scaling, and compares outputs against reference runs. Use for WRF 运行, WRF 算例,
+  WRF benchmark, WRF scaling on Graviton, validating a WRF cluster with public data, or
+  writing sbatch scripts for WRF on ParallelCluster. Not for building the stack.
+license: MIT-0
+compatibility: >-
+  Needs a ParallelCluster cluster with Slurm and the WRF stack built by aws-hpc-builder under
+  /fsx (wrf-fsx-stack-deploy skill), plus S3 read access on the nodes for staged data in
+  China regions.
+metadata:
+  version: "1.0.0"
+---
+
+# WRF 运行和验证：ParallelCluster + Graviton4 + FSx for Lustre
+
+## 范围
+- 前提：集群已建好（`wrf-pcluster-deploy`），软件栈在 `/fsx` 下且 `wrf_verify.sh` 通过（`wrf-fsx-stack-deploy`）。
+- 验证用公开数据；客户自己的算例按"客户算例"一节改写。
+
+## 必须先问用户
+- 要跑的队列和节点数：多节点作业按节点计费到缩容为止，先说明。
+- 数据放在哪个 S3 前缀；往客户账号的 S3 上传数据前确认。
+
+## Workflow
+
+### 1. 准备数据
+数据（NCAR 公开，SHA256 已锁定在 `scripts/stage-data.sh`）：
+
+| 文件 | 大小 | 用途 |
+|--|--|--|
+| `matthew_1deg.tar.gz` | 167 MB | Hurricane Matthew，GFS 1 度，2016-10-06 至 10-08 |
+| `geog_low_res_mandatory.tar.gz` | 150 MB | WPS 静态地形数据（低分辨率） |
+| `v4.4_bench_conus12km.tar.gz` | 3.2 GB | CONUS 12 km 基准，可选 |
+
+- 全球区域：头节点上直接 `WRF_DATA=/fsx/wrf-data scripts/stage-data.sh stage [--with-conus12km]`。
+- 中国区：直连 NCAR 很慢。先在海外机器或本机 `scripts/stage-data.sh fetch [--with-conus12km] --upload s3://<bucket>/<prefix>`，再在头节点 `stage --from s3://<bucket>/<prefix>`；节点角色需要该前缀的读权限（生成集群配置时的 `--data-s3`）。
+- 把 `scripts/` 复制到 FSx 上（例如 `/fsx/src/wrf-run/scripts`），作业从那里运行。
+
+### 2. 功能验证：Matthew
+```bash
+export WRF_RUN_SCRIPTS=/fsx/src/wrf-run/scripts
+sbatch -p <queue> --ntasks-per-node=<每节点核数> $WRF_RUN_SCRIPTS/matthew.sbatch
+```
+- 依次运行 geogrid（2 进程）、ungrib（串行）、metgrid（2 进程）、real（4 进程）、wrf（作业的全部进程），48 小时，1152 步。
+- 通过标准：WPS 三个程序都 `Successful completion`，9 个 met_em；real 和 wrf 都 `SUCCESS COMPLETE`；`result.txt` 有每步耗时。
+- 精度对照：`compare.f90` 比较两次运行的 wrfout（`gfortran $(nf-config --fflags) compare.f90 -o compare $(nf-config --flibs)`，`./compare A B wrf`）。参考结果：风暴中心 9 个时次与 `-O2` 构建一致，中心气压差 ≤ 1.1 hPa（本仓库 `benchmarks/`）。
+
+### 3. 性能和扩展性：CONUS 12 km
+```bash
+for n in 1 2 4; do sbatch -p <EFA 队列> -N $n --ntasks-per-node=<每节点核数> $WRF_RUN_SCRIPTS/conus12km.sbatch; done
+```
+- 每个结果看 `result.txt` 里的 `mean_step_s`（去掉第一步）。
+- 参考：c8g.16xlarge 单节点 64 进程，`ieee` 配置 0.498 s/步，`fast` 配置 0.481 s/步，WRF 默认 `-O2` 0.525 s/步。
+- 多节点只在 EFA 队列上测；c8g.16xlarge 队列没有 EFA，多节点走 TCP，扩展性差，结果不代表 EFA 性能。
+- 汇报扩展效率：`单节点耗时 / (N × N 节点耗时)`。
+
+### 4. 汇报
+- 每个算例：队列、节点数、进程数、每步耗时、墙钟时间、是否 `SUCCESS COMPLETE`、输出目录。
+- 没跑的项目（例如 WRFDA、OBSGRID 的公开数据还没有）如实写 NOT_VERIFIED。
+
+## 客户算例
+- 用 `matthew.sbatch` 作模板：换成客户的 `namelist.wps`、`namelist.input` 和输入数据，WPS 静态数据用高分辨率版本（`geog_high_res_mandatory.tar.gz`，2.8 GB）。
+- 进程数：纯 MPI（dmpar，`ieee` 配置）每个核一个进程，`OMP_NUM_THREADS=1`，`--bind-to core`；每个进程的格点不要太少（经验上不少于 15×15），否则通信占主导。
+- `fast` 配置的栈要在作业里 `ulimit -s unlimited`；`run-case.sh` 检测到 `fast` 构建时会自动设置，设置不了会报错退出。
+- I/O：大算例的 wrfout 写到 `/fsx` 下的作业目录；`io_form_history=2`（NetCDF）是默认，NetCDF-4 输入也能读。
+
+## 参考
+- `scripts/run-case.sh`：两个算例的运行逻辑，Slurm 内外都能用（Slurm 外用 `NP` 指定进程数）。
+- `scripts/make_namelist.py`：从 WRF 自带的 em_real 模板生成 Matthew 的 namelist.input。
+- `scripts/compare.f90`：比较两个 WRF/WPS NetCDF 文件（RMSE 和风暴路径）。
+- 本仓库 `benchmarks/`：两轮实测的完整结果。

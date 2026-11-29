@@ -11,7 +11,7 @@ FSx 安全组需要放通两组来源的 TCP 988 和 TCP 1018–1023：
 ```bash
 sudo mount -t lustre -o noatime,flock "${FSX_DNS}@tcp:/${FSX_MOUNTNAME}" /fsx
 ```
-同时写入 fstab，选项用 `_netdev,noatime,flock`，`scripts/node-bootstrap.sh` 会自动完成。否则实例重启后 FSx 不会自动挂载。
+独立节点用 `sudo scripts/node-bootstrap.sh --fsx-dns <dns> --mountname <name>` 挂载并写入 fstab（`_netdev,noatime,flock`），否则重启后不会自动挂载。集群节点由 ParallelCluster 的 SharedStorage（`FsxLustreSettings.FileSystemId`）挂载，不要再写 fstab。
 
 ## 分支一：新建
 1. 先告诉用户持续费用（容量 × 吞吐档位），等用户确认。
@@ -20,8 +20,8 @@ sudo mount -t lustre -o noatime,flock "${FSX_DNS}@tcp:/${FSX_MOUNTNAME}" /fsx
 
 ## 分支二：复用
 1. 运行 `scripts/fsx-precheck.sh`。版本不是 2.15，或者与子网不在同一 VPC 或 AZ 时，不要复用。
-2. 如果 `/fsx/wrf-stack/${WRF_VERSION}` 已存在，先问用户选哪种做法：
-   - 直接验收（跳到第 7 步）
+2. 如果 `/fsx/aarch64/.world` 里已有同版本 WRF（`fsx-precheck.sh` 会给 WARN），先问用户选哪种做法：
+   - 直接验收（SKILL.md 第 6 步）
    - 换一个版本目录
    - 确认覆盖
 

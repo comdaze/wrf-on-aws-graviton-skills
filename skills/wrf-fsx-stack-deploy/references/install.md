@@ -20,9 +20,10 @@ wrf-fsx-stack-deploy/
 ## 安装方法
 用软链接，这样仓库更新后各工具会同时生效：
 ```bash
-SKILL_SRC=~/Workspaces/wrf-on-aws-graviton/skills/wrf-fsx-stack-deploy
+REPO=~/Workspaces/wrf-on-aws-graviton
 for d in ~/.kiro/skills ~/.claude/skills ~/.codex/skills; do
-  mkdir -p "$d" && ln -sfn "$SKILL_SRC" "$d/wrf-fsx-stack-deploy"
+  mkdir -p "$d"
+  for s in wrf-fsx-stack-deploy wrf-pcluster-deploy wrf-run; do ln -sfn "$REPO/skills/$s" "$d/$s"; done
 done
 ```
 Kiro IDE 也可以在 Agent Steering & Skills 面板中，从 GitHub 或 GitLab 仓库 URL 导入。URL 要指向 skill 子目录，不能是仓库根目录。

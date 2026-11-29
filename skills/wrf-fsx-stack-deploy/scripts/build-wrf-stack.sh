@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# Build the WRF stack (Arm compiler, Open MPI, HDF5/NetCDF/PnetCDF, WRF, WPS, WRFDA, OBSGRID)
+# onto FSx for Lustre with aws-hpc-builder, in the background, then run its acceptance check.
+#
+#   build-wrf-stack.sh start    check prerequisites and start the build in the background
+#   build-wrf-stack.sh run      same, in the foreground (for sbatch on a compute node)
+#   build-wrf-stack.sh status   stage, whether it is running, last log lines
+#   build-wrf-stack.sh verify   run ${PREFIX}/scripts/wrf_verify.sh on this node
+#
+# Run as a regular user with sudo rights (for example ec2-user), on a Graviton node that has
+# FSx for Lustre mounted at /fsx: a standalone build instance, or a compute node of the queue
+# the stack is built for (sbatch, see SKILL.md). Rerunning start resumes: aws-hpc-builder skips
+# modules that are already recorded in ${PREFIX}/aarch64/.world.
+#
+# Environment:
+#   HPC_BUILDER_DIR   checkout of the aws-hpc-builder fork (required)
+#   HPC_BUILDER_REF   expected commit of that checkout (optional, checked when it is a git repo)
+#   PREFIX            install prefix, must be on FSx for Lustre (default /fsx)
+#   HPC_SRC_S3        s3:// source cache (China regions); needs AWS_REGION and S3 read access
+#   HPC_SRC_CACHE     local or FSx directory with the source archives instead of HPC_SRC_S3
+#   HPC_CPU_TARGET    -mcpu target, default neoverse-v2 (Graviton4: c8g)
+#   HPC_OPT_PROFILE   ieee (default: -O3 -mcpu, IEEE floating point) or fast (-Ofast + ArmPL,
+#                     jobs then need ulimit -s unlimited)
+#   WRF_VERSION, WPS_VERSION, WRFDA_VERSION   default 4.6.0
+#   OBSGRID_VERSION   OBSGRID commit, default the one pinned in the builder
+#   MODULES           default "wrf wps wrfda obsgrid"
+set -Eeuo pipefail
+
+CMD=${1:-}
+PREFIX=${PREFIX:-/fsx}
+LOG_DIR=${PREFIX}/log
+RUN_LOG=${LOG_DIR}/wrf-stack-build.log
+STAGE_FILE=${LOG_DIR}/wrf-stack-build.stage
+PID_FILE=${LOG_DIR}/wrf-stack-build.pid
+export HPC_CPU_TARGET=${HPC_CPU_TARGET:-neoverse-v2}
+export HPC_OPT_PROFILE=${HPC_OPT_PROFILE:-ieee}
+WRF_VERSION=${WRF_VERSION:-4.6.0}
+WPS_VERSION=${WPS_VERSION:-4.6.0}
+WRFDA_VERSION=${WRFDA_VERSION:-4.6.0}
+OBSGRID_VERSION=${OBSGRID_VERSION:-}
+MODULES=${MODULES:-wrf wps wrfda obsgrid}
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+ts() { TZ=${TZ:-Asia/Shanghai} date '+%F %T %Z'; }
+
+running_pid() {
+    local pid
+    pid=$(cat "${PID_FILE}" 2>/dev/null || true)
+    [[ -n "${pid}" ]] && kill -0 "${pid}" 2>/dev/null && echo "${pid}"
+    return 0
+}
+
+builder_log() { ls -t "${HPC_BUILDER_DIR:-/nonexistent}"/hpc_build/.hpc_build-*.log 2>/dev/null | head -n1; }
+
+preflight() {
+    [[ $(id -u) -ne 0 ]] || die "run as a regular user with sudo rights (for example ec2-user), not as root"
+    sudo -n true 2>/dev/null || die "$(id -un) needs passwordless sudo"
+    [[ "$(uname -m)" == aarch64 ]] || die "this stack is built on Graviton (aarch64); this host is $(uname -m)"
+    findmnt -n -t lustre -T "${PREFIX}" >/dev/null 2>&1 || die "${PREFIX} is not on FSx for Lustre; mount FSx at /fsx first"
+    [[ -n "${HPC_BUILDER_DIR:-}" && -x "${HPC_BUILDER_DIR}/hpc_build.sh" ]] || die "set HPC_BUILDER_DIR to the aws-hpc-builder checkout"
+    local f
+    for f in modules/obsgrid.sh modules/sources.lock scripts/wrf_verify.sh scripts/wrf_common.sh; do
+        [[ -e "${HPC_BUILDER_DIR}/${f}" ]] || die "${HPC_BUILDER_DIR} lacks ${f}; it is not the aws-hpc-builder fork this skill needs"
+    done
+    if git -C "${HPC_BUILDER_DIR}" rev-parse HEAD >/dev/null 2>&1; then
+        BUILDER_COMMIT=$(git -C "${HPC_BUILDER_DIR}" rev-parse HEAD)
+        if [[ -n "${HPC_BUILDER_REF:-}" && "${BUILDER_COMMIT}" != "${HPC_BUILDER_REF}"* ]]; then
+            die "${HPC_BUILDER_DIR} is at ${BUILDER_COMMIT}, expected ${HPC_BUILDER_REF}"
+        fi
+        git -C "${HPC_BUILDER_DIR}" diff --quiet || die "${HPC_BUILDER_DIR} has local changes; build from a clean checkout"
+    else
+        BUILDER_COMMIT=unknown
+    fi
+    if [[ -n "${HPC_SRC_S3:-}" ]]; then
+        [[ -n "${AWS_REGION:-}" ]] || die "HPC_SRC_S3 needs AWS_REGION"
+        command -v aws >/dev/null || die "HPC_SRC_S3 needs the aws CLI"
+        aws s3 ls "${HPC_SRC_S3%/}/" --region "${AWS_REGION}" >/dev/null 2>&1 ||
+            die "cannot list ${HPC_SRC_S3}; the instance role needs s3:ListBucket/s3:GetObject on it"
+    fi
+    case "${HPC_OPT_PROFILE}" in ieee|fast) ;; *) die "HPC_OPT_PROFILE must be ieee or fast" ;; esac
+    local free_gb
+    free_gb=$(df -BG --output=avail "${PREFIX}" | tail -n1 | tr -dc 0-9)
+    (( free_gb >= 40 )) || die "${PREFIX} has ${free_gb} GiB free; the build needs about 40 GiB"
+}
+
+run_build() {   # runs in the background
+    exec >> "${RUN_LOG}" 2>&1
+    local m version rc
+    echo "[$(ts)] start prefix=${PREFIX} builder=${HPC_BUILDER_DIR} commit=${BUILDER_COMMIT} cpu=${HPC_CPU_TARGET} profile=${HPC_OPT_PROFILE} modules=${MODULES}"
+    cd "${HPC_BUILDER_DIR}"
+    for m in ${MODULES}; do
+        case "${m}" in
+            wrf) version=${WRF_VERSION} ;;
+            wps) version=${WPS_VERSION} ;;
+            wrfda) version=${WRFDA_VERSION} ;;
+            obsgrid) version=${OBSGRID_VERSION} ;;
+            *) version= ;;
+        esac
+        echo "building-${m}" > "${STAGE_FILE}"
+        echo "[$(ts)] start ${m} ${version}"
+        set +e
+        if [[ -n "${version}" ]]; then
+            HPC_WRF_VERSION=${WRF_VERSION} ./hpc_build.sh -p "${PREFIX}" -m "${m}" -M "${version}"
+        else
+            HPC_WRF_VERSION=${WRF_VERSION} ./hpc_build.sh -p "${PREFIX}" -m "${m}"
+        fi
+        rc=$?
+        set -e
+        echo "[$(ts)] end ${m} rc=${rc}"
+        if (( rc != 0 )); then
+            echo "failed-${m}" > "${STAGE_FILE}"
+            echo "[$(ts)] see $(builder_log) for the first error; fix it and rerun start (finished modules are skipped)"
+            return "${rc}"
+        fi
+    done
+    echo verifying > "${STAGE_FILE}"
+    local report="${LOG_DIR}/wrf-verify-$(id -un)-$(date -u +%Y%m%dT%H%M%SZ).log"
+    if PREFIX="${PREFIX}" REPORT="${report}" "${PREFIX}/scripts/wrf_verify.sh" > /dev/null 2>&1; then
+        echo done > "${STAGE_FILE}"
+    else
+        echo verify-failed > "${STAGE_FILE}"
+    fi
+    echo "[$(ts)] verification report ${report}: $(grep -E '^(PASSED|FAILURES)=' "${report}" | tr '\n' ' ')"
+}
+
+case "${CMD}" in
+    start)
+        preflight
+        sudo install -d -m 1777 "${LOG_DIR}"
+        [[ -z "$(running_pid)" ]] || die "a build is already running (pid $(running_pid)); see: $0 status"
+        BUILDER_COMMIT=${BUILDER_COMMIT:-unknown}
+        export PREFIX HPC_BUILDER_DIR BUILDER_COMMIT WRF_VERSION WPS_VERSION WRFDA_VERSION OBSGRID_VERSION MODULES
+        echo starting > "${STAGE_FILE}"
+        nohup setsid bash -c "$(declare -f ts builder_log run_build); RUN_LOG='${RUN_LOG}' STAGE_FILE='${STAGE_FILE}' LOG_DIR='${LOG_DIR}' run_build" \
+            > /dev/null 2>&1 < /dev/null &
+        echo $! > "${PID_FILE}"
+        echo "started pid $(cat "${PID_FILE}") at $(ts)"
+        echo "progress: $0 status    log: ${RUN_LOG}"
+        ;;
+    run)
+        preflight
+        sudo install -d -m 1777 "${LOG_DIR}"
+        [[ -z "$(running_pid)" ]] || die "a build is already running (pid $(running_pid)); see: $0 status"
+        echo $$ > "${PID_FILE}"
+        echo starting > "${STAGE_FILE}"
+        echo "building in the foreground on $(hostname -s); log: ${RUN_LOG}"
+        run_build
+        echo "stage: $(cat "${STAGE_FILE}")"
+        [[ "$(cat "${STAGE_FILE}")" == done ]]
+        ;;
+    status)
+        pid=$(running_pid)
+        echo "stage: $(cat "${STAGE_FILE}" 2>/dev/null || echo not-started)   running: ${pid:-no}"
+        [[ -f "${RUN_LOG}" ]] && tail -n 8 "${RUN_LOG}"
+        bl=$(builder_log)
+        if [[ -n "${bl}" ]]; then
+            echo "--- ${bl}"
+            grep -E '^zzz|^ERROR' "${bl}" | grep -v 'sha256 ok' | tail -n 4
+        fi
+        ;;
+    verify)
+        exec env PREFIX="${PREFIX}" "${PREFIX}/scripts/wrf_verify.sh" "${@:2}"
+        ;;
+    *)
+        sed -n '2,30p' "$0"; exit 2 ;;
+esac
