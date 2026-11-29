@@ -6,7 +6,7 @@
 ## 在客户账号里落地：make-deployer-role.sh
 用客户账号的管理员凭证运行（例如部署机还挂着 admin 角色时在部署机上运行）：
 ```bash
-./make-deployer-role.sh plan   --region <REGION> [--stack-name <name>] [--ssm] [--src-s3 s3://bucket/prefix]   # 只读
+./make-deployer-role.sh plan   --region <REGION> [--stack-name <name>] [--ssm] [--src-s3 s3://bucket/prefix] [--allow-admin-exec-role]   # 只读
 ./make-deployer-role.sh create --region <REGION> ...                          # 建角色和实例配置文件
 ./make-deployer-role.sh attach --region <REGION> --instance-id <i-xxx> ...    # 换掉部署机的 admin 角色
 ```
@@ -45,8 +45,11 @@
 ## 这个角色限制不了什么
 这里的策略限制的是部署机凭证直接能做的事。通过 `deploy-role` 提交的模板由 `cfn-exec-role` 执行，
 默认 bootstrap 给它挂的是 `AdministratorAccess`，所以部署机仍然可以部署任意模板，例如建一个管理员 IAM
-角色，等于间接拥有账号管理员权限。`make-deployer-role.sh plan` 遇到这种情况会给 WARNING，模拟用例也只
-覆盖部署机凭证本身。
+角色，等于间接拥有账号管理员权限。模拟用例只覆盖部署机凭证本身。
+
+`make-deployer-role.sh` 遇到这种执行角色（或读不到它的策略）时，检查默认失败，不会建角色。两种处理：
+- 推荐：按下文收窄执行角色后重跑。
+- 接受现状：加 `--allow-admin-exec-role`，并把部署机当作管理员级别的主机保护。这个决定要客户确认。
 
 要把间接权限也收窄，用自定义的执行策略重新 bootstrap（需要管理员，且会影响这个区域里所有用 CDK 部署的栈）：
 

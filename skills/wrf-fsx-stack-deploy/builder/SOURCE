@@ -1,4 +1,4 @@
 based on: https://github.com/aws-samples/aws-hpc-builder
 ref: pr/4-security-hardening
-commit: 547569a4ee5d13269dc9d1452b4b474307fbb736
+commit: 4d5023c7615f52050aeb2e04519ee44697e87388
 files: 36

@@ -28,6 +28,18 @@ REAL_NP=${REAL_NP:-4}
 
 log() { echo "[$(TZ=${TZ:-Asia/Shanghai} date '+%F %T %Z')] $*"; }
 die() { log "ERROR: $*"; exit 1; }
+# 0 when every directory from $1 up to / belongs to root or this user and is not writable by
+# others unless it has the sticky bit (like a 1777 /fsx): then nobody else can swap entries in it.
+safe_dir_chain() {
+    local d=$1 uid mode
+    while :; do
+        read -r uid mode < <(stat -c '%u %A' -- "${d}" 2>/dev/null) || return 1
+        [[ "${uid}" == 0 || "${uid}" == "$(id -u)" ]] || return 1
+        [[ "${mode:9:1}" == t || ( "${mode:5:1}" != w && "${mode:8:1}" != w ) ]] || return 1
+        [[ "${d}" == / ]] && return 0
+        d=$(dirname -- "${d}")
+    done
+}
 
 set +eu
 # shellcheck disable=SC1091
@@ -58,16 +70,18 @@ fi
 export OMP_NUM_THREADS=1
 # The case runs inside WORK: it must be this user's own directory, not one somebody else
 # prepared (namelists and results are written there, and the binaries run with it as cwd).
-mkdir -p "$(dirname "${WORK}")"
-read -r parent_uid parent_mode < <(stat -c '%u %a' "$(dirname "${WORK}")")
-if [[ "${parent_uid}" != 0 && "${parent_uid}" != "$(id -u)" ]] || (( (8#${parent_mode} & 8#022) && !(8#${parent_mode} & 8#1000) )); then
-    die "$(dirname "${WORK}") can be changed by other users; use a WORKDIR under a directory of your own"
-fi
+# The checks run after cd, on the directory actually entered.
+[[ "${WORK}" == /* ]] || WORK="$(pwd)/${WORK}"
+mkdir -p "$(dirname "${WORK}")" || die "cannot create $(dirname "${WORK}") (a shared parent such as /fsx/wrf-runs must exist, e.g. sudo install -d -m 1777 /fsx/wrf-runs)"
+parent_real=$(cd "$(dirname "${WORK}")" && pwd -P)
+[[ -L "${WORK}" ]] && die "${WORK} is a symlink; choose another WORKDIR"
 mkdir -m 0755 "${WORK}" 2>/dev/null || true
-[[ -d "${WORK}" && ! -L "${WORK}" && "$(stat -c %u "${WORK}")" == "$(id -u)" ]] ||
-    die "${WORK} is not a directory owned by $(id -un) (or is a symlink); choose another WORKDIR"
-[[ -z "$(find "${WORK}" -mindepth 1 ! -user "$(id -u)" -print -quit)" ]] || die "${WORK} contains files of other users"
-cd "${WORK}"
+cd "${WORK}" || die "cannot enter ${WORK}"
+here=$(pwd -P)
+[[ "${here}" == "${parent_real}/$(basename "${WORK}")" ]] || die "${WORK} resolves to ${here}; choose another WORKDIR"
+[[ "$(stat -c %u .)" == "$(id -u)" ]] || die "${WORK} is not owned by $(id -un); choose another WORKDIR"
+safe_dir_chain "$(dirname "${here}")" || die "a directory above ${WORK} can be changed by other users; use a WORKDIR under a directory of your own"
+[[ -z "$(find . -mindepth 1 ! -user "$(id -u)" -print -quit)" ]] || die "${WORK} contains files of other users"
 log "case=${CASE} wrf=${WRF_DIR} ranks=${NP} on ${WHERE}"
 log "stack limit $(ulimit -s), profile $(grep -oE 'wrf-[0-9.]+ .*opt_profile=[a-z]+' "${STACK}/.build-info" 2>/dev/null | grep -oE 'opt_profile=[a-z]+' | tail -n1 || echo unknown)"
 

@@ -41,6 +41,7 @@ metadata:
 - 全球区域：头节点上直接 `WRF_DATA=/fsx/wrf-data scripts/stage-data.sh stage [--with-conus12km]`。
 - 中国区：直连 NCAR 很慢。先在海外机器或本机 `scripts/stage-data.sh fetch [--with-conus12km] --upload s3://<bucket>/<prefix>`，再在头节点 `stage --from s3://<bucket>/<prefix>`；节点角色需要该前缀的读权限（生成集群配置时的 `--data-s3`）。
 - 把 `scripts/` 复制到 FSx 上（例如 `/fsx/src/wrf-run/scripts`），作业从那里运行。
+- `WRF_DATA` 必须属于运行 `stage` 的用户，且它和上级目录不能被其他用户改（带粘滞位的 1777 目录如 `/fsx` 可以）。
 - `stage` 把每个包解压到新目录并记下校验值；`WRF_DATA` 下已有同名目录、但不是本脚本从校验过的包解出来的，会报错退出，删掉后重跑。
 - `--upload` 只用于 `fetch`（写 S3），`--from` 只用于 `stage`（读 S3），混用会报错。
 
@@ -58,7 +59,7 @@ sbatch -p <queue> --ntasks-per-node=<每节点核数> $WRF_RUN_SCRIPTS/matthew.s
 for n in 1 2 4; do sbatch -p <EFA 队列> -N $n --ntasks-per-node=<每节点核数> $WRF_RUN_SCRIPTS/conus12km.sbatch; done
 ```
 - 每个结果看 `result.txt` 里的 `mean_step_s`（去掉第一步）。
-- 作业目录默认 `/fsx/wrf-runs/<用户>/<算例>-<作业号>`。`run-case.sh` 只在自己的目录里运行：目录已存在时必须属于当前用户、不是符号链接、里面没有别人的文件，上一级目录不能被别人改，否则报错退出。
+- 作业目录默认 `/fsx/wrf-runs/<用户>/<算例>-<作业号>`。管理员先建好共享的上级目录：`sudo install -d -m 1777 /fsx/wrf-runs`。`run-case.sh` 只在自己的目录里运行：进入后检查目录属于当前用户、没有经过符号链接、里面没有别人的文件，并且到根目录为止的每一级都不能被别人改（粘滞位目录除外），否则报错退出。
 - 参考（c8g.24xlarge，EFA，`ieee`）：1 节点 96 进程 0.387 s/步，2 节点 192 进程 0.260 s/步。
 - 参考：c8g.16xlarge 单节点 64 进程，`ieee` 配置 0.498 s/步，`fast` 配置 0.481 s/步，WRF 默认 `-O2` 0.525 s/步。
 - 多节点只在 EFA 队列上测；c8g.16xlarge 队列没有 EFA，多节点走 TCP，扩展性差，结果不代表 EFA 性能。

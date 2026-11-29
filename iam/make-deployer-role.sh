@@ -19,6 +19,9 @@
 #   --src-s3 s3://b/prefix   read-only access to an S3 source cache (hpc_build HPC_SRC_S3)
 #   --existing-vpc           InfraForge reuses an existing VPC (vpcId): allow the CDK lookup role
 #   --out <dir>              where rendered files go (default: ./out-<account>-<region>)
+#   --allow-admin-exec-role  accept a CDK cfn-exec role with AdministratorAccess (the default
+#                            bootstrap). Without it the checks fail on such a role, because the
+#                            host could still deploy anything; see iam/README.md
 #
 # What the role allows (derived from InfraForge main@2bac14c48e80):
 #   - sts:AssumeRole on the CDK deploy and file-publishing roles (cdk deploy / destroy / diff)
@@ -28,12 +31,13 @@
 # Everything else (VPC, FSx, AD, RDS, IAM roles, the cluster) is created by the CDK
 # CloudFormation execution role, never with the host credentials.
 # Through cdk deploy the host can still do whatever that execution role can do: with the
-# default bootstrap (AdministratorAccess) that is everything in the account. The script
-# reports this; scope it with cdk bootstrap --cloudformation-execution-policies (iam/README.md).
+# default bootstrap (AdministratorAccess) that is everything in the account. The checks fail
+# on such a role unless --allow-admin-exec-role is given; scope it with
+# cdk bootstrap --cloudformation-execution-policies (iam/README.md).
 set -Eeuo pipefail
 
 CMD=${1:-}
-[[ "${CMD}" =~ ^(plan|create|attach)$ ]] || { sed -n '2,32p' "$0"; exit 2; }
+[[ "${CMD}" =~ ^(plan|create|attach)$ ]] || { sed -n '2,36p' "$0"; exit 2; }
 shift
 REGION=${AWS_REGION:-${AWS_DEFAULT_REGION:-}}
 STACK_NAME=aws-infra-forge
@@ -44,6 +48,7 @@ SRC_S3=
 EXISTING_VPC=0
 INSTANCE_ID=
 OUT=
+ALLOW_ADMIN_EXEC=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --region) REGION=$2; shift 2 ;;
@@ -55,6 +60,7 @@ while [[ $# -gt 0 ]]; do
         --existing-vpc) EXISTING_VPC=1; shift ;;
         --instance-id) INSTANCE_ID=$2; shift 2 ;;
         --out) OUT=$2; shift 2 ;;
+        --allow-admin-exec-role) ALLOW_ADMIN_EXEC=1; shift ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
 done
@@ -106,13 +112,18 @@ done
 EXEC_POLICIES=$(aws iam list-attached-role-policies --role-name "cdk-${QUALIFIER}-cfn-exec-role-${ACCOUNT}-${REGION}" \
     --query 'AttachedPolicies[].PolicyName' --output text 2>/dev/null || echo unknown)
 log "CDK CloudFormation execution role policies: ${EXEC_POLICIES} (resources are created with this role)"
-if grep -qw AdministratorAccess <<< "${EXEC_POLICIES}"; then
-    echo "WARNING: cdk-${QUALIFIER}-cfn-exec-role has AdministratorAccess. Through the deploy role, any template this host" >&2
-    echo "         deploys runs with it, so the host can still change anything in the account (for example create an" >&2
-    echo "         admin IAM role). The policy below limits what the host does directly, not what it can deploy." >&2
+if grep -qw AdministratorAccess <<< "${EXEC_POLICIES}" || [[ "${EXEC_POLICIES}" == unknown ]]; then
+    what="has AdministratorAccess"
+    [[ "${EXEC_POLICIES}" == unknown ]] && what="has policies that could not be read"
+    echo "WARNING: cdk-${QUALIFIER}-cfn-exec-role ${what}. Through the deploy role, any template this host deploys" >&2
+    echo "         runs with that role, so the host may still change anything in the account (for example create" >&2
+    echo "         an admin IAM role). The policy below limits what the host does directly, not what it can deploy." >&2
     echo "         To limit that as well, re-bootstrap with a scoped execution policy, see iam/README.md." >&2
-elif [[ "${EXEC_POLICIES}" == unknown ]]; then
-    echo "WARNING: could not read the policies of cdk-${QUALIFIER}-cfn-exec-role; what the host can deploy is unknown" >&2
+    if (( ALLOW_ADMIN_EXEC )); then
+        log "accepted with --allow-admin-exec-role: treat the deployment host as an administrator-level host"
+    else
+        bad "cdk-${QUALIFIER}-cfn-exec-role ${what}; scope it (iam/README.md) or pass --allow-admin-exec-role to accept"
+    fi
 fi
 
 # ---- render ----------------------------------------------------------------------------

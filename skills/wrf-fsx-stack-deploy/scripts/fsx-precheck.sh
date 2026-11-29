@@ -88,9 +88,12 @@ if [[ -n "${node_vpc:-}" ]]; then
 fi
 
 SG_EVAL=$(cat <<'PY'
-import sys, json, ipaddress
+import sys, json, ipaddress, os
 cidr = sys.argv[1]
 data = json.load(sys.stdin)
+# entries of the managed prefix lists the rules use: {"pl-...": ["cidr", ...]}, or null when
+# they could not be read
+pl = json.loads(os.environ.get("PL_JSON") or "{}")
 node = ipaddress.ip_network(cidr) if cidr else None
 covered, via_sg, wide = set(), False, set()
 lustre = set([988] + list(range(1018, 1024)))
@@ -105,6 +108,19 @@ for sg in data["SecurityGroups"]:
             net = ipaddress.ip_network(r.get("CidrIp") or r.get("CidrIpv6"))
             if (hits_lustre or proto == "-1") and (net.prefixlen == 0 or not net.is_private):
                 wide.add("%s:%s" % (sg.get("GroupId"), net))
+        # a prefix list source counts by its entries; one that cannot be read is not accepted
+        for r in perm.get("PrefixListIds", []):
+            if not (hits_lustre or proto == "-1"):
+                continue
+            plid = r.get("PrefixListId")
+            entries = pl.get(plid) if isinstance(pl, dict) else None
+            if entries is None:
+                wide.add("%s:%s(entries not readable)" % (sg.get("GroupId"), plid))
+                continue
+            for c in entries:
+                net = ipaddress.ip_network(c)
+                if net.prefixlen == 0 or not net.is_private:
+                    wide.add("%s:%s:%s" % (sg.get("GroupId"), plid, net))
         if proto not in ("tcp", "6", "-1"):
             continue
         src_ok = False
@@ -138,7 +154,16 @@ else
     # shellcheck disable=SC2086
     sg_json=$(awsq ec2 describe-security-groups --group-ids ${sg_ids} --output json 2>&1); sg_rc=$?
     if [[ ${sg_rc} -eq 0 ]]; then
-        sg_result=$(python3 -c "${SG_EVAL}" "${node_cidr:-}" <<< "${sg_json}" 2>&1)
+        # resolve the managed prefix lists used as sources (read only)
+        pl_json="{"
+        for plid in $(python3 -c 'import json,sys; print(" ".join(sorted({p["PrefixListId"] for g in json.load(sys.stdin)["SecurityGroups"] for r in g.get("IpPermissions", []) for p in r.get("PrefixListIds", [])})))' <<< "${sg_json}"); do
+            [[ "${plid}" =~ ^pl-[0-9a-f]+$ ]] || continue
+            if entries=$(awsq ec2 get-managed-prefix-list-entries --prefix-list-id "${plid}" --query 'Entries[].Cidr' --output json 2>/dev/null); then
+                pl_json+="\"${plid}\": ${entries},"
+            fi
+        done
+        pl_json="${pl_json%,}}"
+        sg_result=$(PL_JSON="${pl_json}" python3 -c "${SG_EVAL}" "${node_cidr:-}" <<< "${sg_json}" 2>&1)
     else
         sg_result="describe-security-groups failed: ${sg_json}"
     fi

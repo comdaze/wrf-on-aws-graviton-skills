@@ -104,12 +104,35 @@ check_prefix_filesystem()
 #                  s3:ListBucket), which is what ParallelCluster S3Access grants to cluster nodes.
 # The pinned archives found in the cache are copied into the build directory, so the download_*
 # functions of their modules find them; nothing else is taken from the cache.
+# The cache's files are built and installed as root: it must be a real directory (not a
+# symlink) that belongs to root or the build user and that nobody else can write. Checked
+# before anything is written into it or read from it.
+check_src_cache()
+{
+    local owner mode
+    if [ -L "${HPC_SRC_CACHE}" ] || [ ! -d "${HPC_SRC_CACHE}" ]
+    then
+	echo "ERROR: HPC_SRC_CACHE=${HPC_SRC_CACHE} must be a directory, not a symlink" | tee -a ${HPC_BUILD_LOG}
+	return 1
+    fi
+    read -r owner mode < <(stat -c '%u %a' "${HPC_SRC_CACHE}")
+    if { [ "${owner}" != 0 ] && [ "${owner}" != "$(id -u)" ]; } || (( 8#${mode} & 8#022 ))
+    then
+	echo "ERROR: HPC_SRC_CACHE=${HPC_SRC_CACHE} must belong to root or $(id -un) and not be group/world writable" | tee -a ${HPC_BUILD_LOG}
+	return 1
+    fi
+}
+
 seed_source_cache()
 {
     if [ -n "${HPC_SRC_S3}" ]
     then
 	HPC_SRC_CACHE=${HPC_SRC_CACHE:-${PREFIX}/src-cache}
-	sudo mkdir -p "${HPC_SRC_CACHE}"
+	if [ ! -e "${HPC_SRC_CACHE}" ] && [ ! -L "${HPC_SRC_CACHE}" ]
+	then
+	    sudo install -d -o root -g root -m 0755 "${HPC_SRC_CACHE}"
+	fi
+	check_src_cache || exit 1
 	echo "zzz *** $(date) *** Fetch source cache ${HPC_SRC_S3} -> ${HPC_SRC_CACHE}" | tee -a ${HPC_BUILD_LOG}
 	local sha name url
 	while read -r sha name url
@@ -130,15 +153,7 @@ seed_source_cache()
     then
 	return
     fi
-    # Its files are built and installed as root: the cache must belong to root or the build user
-    # and not be writable by anyone else.
-    local cache_owner cache_mode
-    read -r cache_owner cache_mode < <(stat -L -c '%u %a' "${HPC_SRC_CACHE}")
-    if { [ "${cache_owner}" != 0 ] && [ "${cache_owner}" != "$(id -u)" ]; } || (( 8#${cache_mode} & 8#022 ))
-    then
-	echo "ERROR: HPC_SRC_CACHE=${HPC_SRC_CACHE} must belong to root or $(id -un) and not be group/world writable" | tee -a ${HPC_BUILD_LOG}
-	exit 1
-    fi
+    check_src_cache || exit 1
     # Only archives pinned in modules/sources.lock are taken from the cache. Each is copied into
     # the build directory and the copy is checked, so the bytes checked are the bytes extracted;
     # other files there are ignored. A cached archive that does not match stops the build
@@ -171,9 +186,16 @@ sha256_of()
 # WRF/WPS/WRFDA version "git"). Everything else must match modules/sources.lock.
 unpinned_allowed()
 {
-    local item
-    for item in ${HPC_UNPINNED_SOURCES}
+    local item items
+    # split on blanks without pathname expansion: "*" must not match the archives in the build dir
+    read -r -a items <<< "${HPC_UNPINNED_SOURCES}"
+    for item in "${items[@]}"
     do
+	if [[ "${item}" == *[\*\?\[]* ]]
+	then
+	    echo "ERROR: HPC_UNPINNED_SOURCES takes exact names, not patterns: ${item}" | tee -a ${HPC_BUILD_LOG} 1>&2
+	    return 1
+	fi
 	[ "${item}" == "$1" ] && return 0
     done
     return 1

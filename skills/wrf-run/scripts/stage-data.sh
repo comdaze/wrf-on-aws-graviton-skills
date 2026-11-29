@@ -44,6 +44,19 @@ FILES=(
     "30110ce5b03b2c93b2f4e8081e24d8c83eb7be7e6bccb657a69b69b2ed953d50 v4.4_bench_conus12km.tar.gz https://www2.mmm.ucar.edu/wrf/users/benchmark/v44/v4.4_bench_conus12km.tar.gz"
 )
 
+# 0 when every directory from $1 up to / belongs to root or this user and is not writable by
+# others unless it has the sticky bit (like a 1777 /fsx): then nobody else can swap entries in it.
+safe_dir_chain() {
+    local d=$1 uid mode
+    while :; do
+        read -r uid mode < <(stat -c '%u %A' -- "${d}" 2>/dev/null) || return 1
+        [[ "${uid}" == 0 || "${uid}" == "$(id -u)" ]] || return 1
+        [[ "${mode:9:1}" == t || ( "${mode:5:1}" != w && "${mode:8:1}" != w ) ]] || return 1
+        [[ "${d}" == / ]] && return 0
+        d=$(dirname -- "${d}")
+    done
+}
+
 sha256_of() { if command -v sha256sum >/dev/null; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
 
 get_one() {   # sha name url dir
@@ -77,7 +90,15 @@ case "${CMD}" in
         ;;
     stage)
         WRF_DATA=${WRF_DATA:-/fsx/wrf-data}
-        mkdir -p "${WRF_DATA}/archives"
+        # the published tree must be this user's, in a path nobody else can change
+        [[ -L "${WRF_DATA}" ]] && { echo "FAIL         ${WRF_DATA} is a symlink" >&2; exit 1; }
+        mkdir -p "${WRF_DATA}"
+        [[ "$(stat -c %u "${WRF_DATA}")" == "$(id -u)" ]] || { echo "FAIL         ${WRF_DATA} is not owned by $(id -un)" >&2; exit 1; }
+        safe_dir_chain "${WRF_DATA}" || { echo "FAIL         ${WRF_DATA} or a directory above it can be changed by other users" >&2; exit 1; }
+        chmod 0755 "${WRF_DATA}"
+        [[ -L "${WRF_DATA}/archives" ]] && { echo "FAIL         ${WRF_DATA}/archives is a symlink" >&2; exit 1; }
+        mkdir -p -m 0755 "${WRF_DATA}/archives"
+        [[ "$(stat -c %u "${WRF_DATA}/archives")" == "$(id -u)" ]] || { echo "FAIL         ${WRF_DATA}/archives is not owned by $(id -un)" >&2; exit 1; }
         for e in "${FILES[@]}"; do
             read -r sha name url <<< "${e}"
             get_one "${sha}" "${name}" "${url}" "${WRF_DATA}/archives"
@@ -101,7 +122,9 @@ case "${CMD}" in
             tar --no-same-owner -xzf "${WRF_DATA}/archives/${name}" -C "${unpack}"
             entries=$(ls -A "${unpack}")
             [[ "${entries}" == "${top}" ]] || { rm -rf "${unpack}"; echo "FAIL         ${name}: expected only ${top}/ in the archive, found: $(echo ${entries} | cut -c1-200)" >&2; exit 1; }
-            mv "${unpack}/${top}" "${dest}"
+            # -T: never move into an existing directory; -n: never replace one that appeared meanwhile
+            mv -T -n "${unpack}/${top}" "${dest}"
+            [[ ! -e "${unpack}/${top}" ]] || { rm -rf "${unpack}"; echo "FAIL         ${dest} appeared while unpacking ${name}; remove it and rerun" >&2; exit 1; }
             rmdir "${unpack}"
             echo "${stamp}" > "${dest}/.staged-from"
             echo "unpacked     ${dest}"

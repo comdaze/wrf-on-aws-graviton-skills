@@ -47,6 +47,7 @@ download_zlib() {
     echo "zzz *** $(date) *** Downloading source code ${ZLIB_SRC}"
     if [ "${ZLIB_VERSION}" == "git" ]
     then
+	unpinned_allowed git || { echo "ERROR: ZLIB_VERSION=git clones an unpinned tree; add git to HPC_UNPINNED_SOURCES"; return 1; }
 	git clone https://github.com/zlib-ng/zlib-ng.git
 	return $?
     else
