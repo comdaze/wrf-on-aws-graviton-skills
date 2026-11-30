@@ -13,6 +13,10 @@ ParallelCluster 官方文档 "AWS Identity and Access Management permissions in 
 
 中国区把策略里的 `arn:aws:` 换成 `arn:aws-cn:`。
 
+`wrf-fsx-stack-deploy/scripts/fsx-precheck.sh` 只读，另外需要：`fsx:DescribeFileSystems`、
+`ec2:DescribeSubnets`、`ec2:DescribeNetworkInterfaces`、`ec2:DescribeSecurityGroups`、
+`ec2:GetManagedPrefixListEntries`（安全组规则用了前缀列表时）。
+
 ## 集群节点
 生成的配置不使用自定义角色，由 ParallelCluster 创建，额外只加：
 - `AmazonSSMManagedInstanceCore`：Session Manager 登录、SSM 运维。

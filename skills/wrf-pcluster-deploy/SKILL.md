@@ -14,7 +14,7 @@ compatibility: >-
   ParallelCluster user policies for the target account (aws or aws-cn partition), and an
   existing FSx for Lustre 2.15 file system in the cluster's VPC.
 metadata:
-  version: "1.0.0"
+  version: "1.1.0"
 ---
 
 # WRF 集群部署：ParallelCluster + Graviton4 + FSx for Lustre
@@ -86,6 +86,7 @@ metadata:
 scripts/make-cluster-config.py --region $AWS_REGION \
   --head-subnet <subnet> --compute-subnet <subnet, FSx 同 AZ> \
   --fsx-id <fs-id> --fsx-client-sg <sg-id> \
+  --allowed-ssh-cidr <VPC CIDR 或管理网段> \
   --bootstrap-s3 s3://<bucket>/<prefix>/node-bootstrap.sh \
   --src-s3 s3://<bucket>/<src-prefix> --data-s3 s3://<bucket>/<data-prefix> \
   --queue small:max=8 --queue large:max=4 > cluster.yaml

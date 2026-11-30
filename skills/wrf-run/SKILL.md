@@ -14,7 +14,7 @@ compatibility: >-
   wrf-fsx-stack-deploy skill, plus S3 read access on the nodes for staged data in
   China regions.
 metadata:
-  version: "1.0.0"
+  version: "1.1.0"
 ---
 
 # WRF 运行和验证：ParallelCluster + Graviton4 + FSx for Lustre
