@@ -144,7 +144,9 @@ def main():
     ap.add_argument("--compute-subnet", required=True, help="compute subnet, same AZ as the FSx file system")
     ap.add_argument("--fsx-id", required=True, help="existing FSx for Lustre 2.15 file system")
     ap.add_argument("--fsx-client-sg", action="append", default=[],
-                    help="security group the FSx security group accepts on 988 and 1018-1023; added to all nodes")
+                    help="dedicated FSx client security group (wrf-fsx-client-sg) that the FSx security group "
+                    "accepts on 988 and 1018-1023; added to all nodes. Not the VPC default group: every node would "
+                    "inherit its rules. Check it first with FSX_CLIENT_SG=<sg> fsx-precheck.sh")
     ap.add_argument("--bootstrap-s3", required=True, help="s3:// URI of node-bootstrap.sh")
     ap.add_argument("--src-s3", help="s3:// source cache prefix the build nodes read (HPC_SRC_S3)")
     ap.add_argument("--data-s3", help="s3:// prefix with staged WRF input data the nodes read (wrf-run skill)")

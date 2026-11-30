@@ -12,18 +12,22 @@
 #                about 5 GB and the WRF stack about 1.2 GB; with source archives and build intermediates
 #                about 30 GB. The default leaves headroom for sources, logs and test cases.
 #   ALLOW_SCRATCH  set to 1 to downgrade SCRATCH_1/SCRATCH_2 from FAIL to WARN
+#   FSX_CLIENT_SG  security group the clients (build node, cluster nodes) carry to reach FSx
+#                  (make-cluster-config.py --fsx-client-sg); checked against the FSx security
+#                  groups when set. Required before generating a cluster configuration.
 set -uo pipefail
 
 WRF_VERSION=${WRF_VERSION:-4.6.0}
 MIN_FREE_GB=${MIN_FREE_GB:-100}
 ALLOW_SCRATCH=${ALLOW_SCRATCH:-0}
 FSX_ID=${FSX_ID:-}
+FSX_CLIENT_SG=${FSX_CLIENT_SG:-}
 SUBNET_ID=${SUBNET_ID:-}
 AWS_REGION=${AWS_REGION:-}
 [[ -n "${AWS_PROFILE:-}" ]] && export AWS_PROFILE
 
 if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
-    sed -n '2,12p' "$0"; exit 0
+    sed -n '2,15p' "$0"; exit 0
 fi
 
 failures=0; passes=0; warnings=0
@@ -86,6 +90,62 @@ if [[ -n "${node_vpc:-}" ]]; then
         fail "AZ mismatch: FSx in ${fsx_azs}, SUBNET_ID in ${node_az}"
     fi
 fi
+
+# The FSx and its clients use dedicated security groups (AWS: "File system access control with
+# Amazon VPC"): never the VPC default group, whose other rules every member would inherit.
+CLIENT_EVAL=$(cat <<'PY'
+import sys, json
+fsx = json.loads(sys.argv[1])["SecurityGroups"]
+client_id = sys.argv[2]
+client = json.loads(sys.argv[3])["SecurityGroups"] if client_id else []
+ports = [988] + list(range(1018, 1024))
+fsx_ids = {g["GroupId"] for g in fsx}
+def covers(perm, port):
+    proto = perm.get("IpProtocol")
+    if proto == "-1":
+        return True
+    return proto in ("tcp", "6") and perm.get("FromPort", 0) <= port <= perm.get("ToPort", 65535)
+def from_groups(perm):
+    return {pair.get("GroupId") for pair in perm.get("UserIdGroupPairs", [])}
+def allowed(perms, port, sources, any_cidr=False):
+    for perm in perms:
+        if not covers(perm, port):
+            continue
+        if from_groups(perm) & sources:
+            return True
+        if any_cidr and any(r.get("CidrIp") == "0.0.0.0/0" for r in perm.get("IpRanges", [])):
+            return True
+    return False
+out = []
+defaults = sorted(g["GroupId"] for g in fsx if g.get("GroupName") == "default")
+out.append("fsx_default=" + (",".join(defaults) or "none"))
+if client_id:
+    if not client:
+        out.append("client=missing")
+    else:
+        c = client[0]
+        out.append("client_default=%d" % (c.get("GroupName") == "default"))
+        out.append("client_vpc=" + c.get("VpcId", ""))
+        miss = []
+        for port in (988, 1018):
+            rng = [port] if port == 988 else list(range(1018, 1024))
+            if not all(any(allowed(g.get("IpPermissions", []), p, {client_id}) for g in fsx) for p in rng):
+                miss.append("fsx-in-from-client:%s" % ("988" if port == 988 else "1018-1023"))
+            if not all(allowed(c.get("IpPermissions", []), p, {client_id}) for p in rng):
+                miss.append("client-in-from-self:%s" % ("988" if port == 988 else "1018-1023"))
+            if not all(allowed(c.get("IpPermissions", []), p, fsx_ids) for p in rng):
+                miss.append("client-in-from-fsx:%s" % ("988" if port == 988 else "1018-1023"))
+            if not all(allowed(c.get("IpPermissionsEgress", []), p, fsx_ids, any_cidr=True) for p in rng):
+                miss.append("client-out-to-fsx:%s" % ("988" if port == 988 else "1018-1023"))
+            if not all(any(allowed(g.get("IpPermissionsEgress", []), p, {client_id}, any_cidr=True) for g in fsx) for p in rng):
+                miss.append("fsx-out-to-client:%s" % ("988" if port == 988 else "1018-1023"))
+        out.append("client_missing=" + (",".join(miss) or "none"))
+        extra = [r.get("CidrIp") for perm in c.get("IpPermissions", []) for r in perm.get("IpRanges", [])]
+        extra += [pl.get("PrefixListId") for perm in c.get("IpPermissions", []) for pl in perm.get("PrefixListIds", [])]
+        out.append("client_cidr_sources=" + (",".join(sorted(set(extra))) or "none"))
+print(" ".join(out))
+PY
+)
 
 SG_EVAL=$(cat <<'PY'
 import sys, json, ipaddress, os
@@ -177,6 +237,34 @@ else
             pass "no FSx security group rule opens the Lustre ports (or all traffic) beyond private networks"
         else
             fail "FSx security group rules open the Lustre ports or all traffic to public or any source: ${sg_result##*wide=}; use a security group ID as the source (references/fsx.md)"
+        fi
+    fi
+    if [[ ${sg_rc} -eq 0 ]]; then
+        client_json='{"SecurityGroups": []}'
+        if [[ -n "${FSX_CLIENT_SG}" ]]; then
+            client_json=$(awsq ec2 describe-security-groups --group-ids "${FSX_CLIENT_SG}" --output json 2>/dev/null) || client_json='{"SecurityGroups": []}'
+        fi
+        cl=$(python3 -c "${CLIENT_EVAL}" "${sg_json}" "${FSX_CLIENT_SG}" "${client_json}" 2>&1)
+        if [[ "${cl}" == *"fsx_default=none"* ]]; then
+            pass "the FSx uses dedicated security groups, not the VPC default group"
+        else
+            fail "the FSx uses the VPC default security group ($(sed -E 's/.*fsx_default=([^ ]*).*/\1/' <<< "${cl}")); give it a dedicated group (references/fsx.md, \"现有 FSx 用的是默认安全组\")"
+        fi
+        if [[ -z "${FSX_CLIENT_SG}" ]]; then
+            info "FSX_CLIENT_SG not set: the client security group was not checked (required before make-cluster-config.py)"
+        elif [[ "${cl}" == *"client=missing"* ]]; then
+            fail "FSX_CLIENT_SG=${FSX_CLIENT_SG} not found"
+        else
+            [[ "${cl}" == *"client_default=0"* ]] && pass "FSX_CLIENT_SG is a dedicated group, not the VPC default group" ||
+                fail "FSX_CLIENT_SG is the VPC default security group; create a dedicated client group (references/fsx.md)"
+            [[ "${cl}" == *"client_vpc=${fsx_vpc} "* ]] && pass "FSX_CLIENT_SG is in the FSx VPC" ||
+                fail "FSX_CLIENT_SG is not in the FSx VPC ${fsx_vpc}"
+            missing=$(sed -E 's/.*client_missing=([^ ]*).*/\1/' <<< "${cl}")
+            [[ "${missing}" == none ]] && pass "FSx and FSX_CLIENT_SG rules allow TCP 988 and 1018-1023 both ways" ||
+                fail "security group rules missing for FSX_CLIENT_SG: ${missing} (references/fsx.md)"
+            cidrs=$(sed -E 's/.*client_cidr_sources=([^ ]*).*/\1/' <<< "${cl}")
+            [[ "${cidrs}" == none ]] && pass "FSX_CLIENT_SG accepts traffic only from security groups" ||
+                warn "FSX_CLIENT_SG also accepts traffic from ${cidrs}; every cluster node inherits that"
         fi
     fi
 fi

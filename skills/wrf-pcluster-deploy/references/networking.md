@@ -19,11 +19,10 @@ aws ec2 describe-vpc-endpoints --filters Name=vpc-id,Values=<vpc> --query 'VpcEn
 子网没有显式关联路由表时，用的是 VPC 的主路由表。
 
 ## FSx 安全组
-ParallelCluster 给头节点和计算节点各建一个安全组。FSx 的安全组必须放通这些节点的 TCP 988 和 1018–1023，否则挂载失败，创建集群时的 FSx 网络校验也会报错。
-
-两种做法：
-1. 推荐：准备一个"FSx 客户端"安全组，FSx 安全组的入站规则允许它（TCP 988、1018–1023）。生成配置时用 `--fsx-client-sg` 加到所有节点上，不用改 FSx 安全组。如果 FSx 安全组有自引用规则，直接用 FSx 安全组本身作为客户端安全组即可。
-2. 在 FSx 安全组里加入站规则，来源填集群创建后的头节点和计算节点安全组。要在集群建好后再改，改安全组前先问用户。
+ParallelCluster 给头节点和计算节点各建一个安全组（配置里不写 `SecurityGroups` 时），生成的配置不覆盖它们。但 FSx 独立于集群，事先引用不到这两个组，所以：
+- FSx 用专用的 `wrf-fsx-sg`，节点额外挂专用的 `wrf-fsx-client-sg`（`--fsx-client-sg`，写进 `AdditionalSecurityGroups`）。两个组的规则和创建命令见 `wrf-fsx-stack-deploy/references/fsx.md`。
+- 不要把 VPC 默认安全组，或 FSx 自己的安全组，当作 `--fsx-client-sg`：节点会继承那个组的全部规则。
+- 生成配置前运行 `FSX_CLIENT_SG=<sg> fsx-precheck.sh`，安全组相关的项目全部 PASS。
 
 ## EFA
 - EFA 流量要求节点之间所有流量互通。ParallelCluster 自动建的计算节点安全组带自引用规则，满足要求；自带安全组时要加"本安全组所有流量"的入站和出站规则。

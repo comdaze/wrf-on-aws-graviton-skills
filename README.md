@@ -37,6 +37,8 @@ references are written in Chinese.
 - Downloads verify TLS certificates; Noah-MP is checked out at the commit each WRF release pins.
 - The generated cluster allows SSH only from the CIDR or prefix list given with `--allowed-ssh-cidr` (required),
   uses IMDSv2 only, and sends its logs to CloudWatch Logs.
+- The FSx and its clients use dedicated security groups (never the VPC default group), checked by
+  `fsx-precheck.sh`.
 - Nodes set systemd-logind `RemoveIPC=no`, so MPI shared memory survives logouts (without it, EFA jobs can hang).
 - Build, run and data directories must belong to the user who uses them and sit in a path that other users
   cannot change.

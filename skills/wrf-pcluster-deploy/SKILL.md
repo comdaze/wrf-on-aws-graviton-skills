@@ -14,7 +14,7 @@ compatibility: >-
   ParallelCluster user policies for the target account (aws or aws-cn partition), and an
   existing FSx for Lustre 2.15 file system in the cluster's VPC.
 metadata:
-  version: "1.1.0"
+  version: "1.2.0"
 ---
 
 # WRF 集群部署：ParallelCluster + Graviton4 + FSx for Lustre
@@ -34,6 +34,7 @@ metadata:
 | 每个队列的最大节点数 | 是 | 决定费用上限 |
 | VPC、头节点子网、计算子网 | 是 | 计算子网必须和 FSx 同一个可用区 |
 | FSx ID | 是 | 先用 `wrf-fsx-stack-deploy` 的 `fsx-precheck.sh` 检查 |
+| FSx 客户端安全组 | 是 | 专用的 `wrf-fsx-client-sg`（`--fsx-client-sg`），不能是 VPC 默认安全组或 FSx 自己的安全组；没有时按 `wrf-fsx-stack-deploy/references/fsx.md` 新建（先问用户） |
 | S3 前缀 | 是 | 放 `node-bootstrap.sh`；中国区还要放源码缓存和算例数据 |
 | 允许 SSH 的来源 | 是 | `--allowed-ssh-cidr`：VPC CIDR、管理网段或前缀列表（`pl-...`）。不给时 ParallelCluster 会对 0.0.0.0/0 开放 22 端口，所以生成脚本要求必填 |
 | 登录方式 | 否 | 默认只用 Session Manager；要 SSH 时再提供密钥对 |
@@ -73,8 +74,8 @@ metadata:
 按 `references/networking.md` 检查：
 - 头节点子网能访问互联网（公有子网 + IGW，或私有子网 + NAT）。
 - 计算子网和 FSx 同一个可用区，有 NAT 或所需的 VPC 终端节点；读 S3 走 S3 网关终端节点。
-- FSx 的安全组放通集群节点：给节点加一个 FSx 安全组允许的客户端安全组（`--fsx-client-sg`）。
-- `fsx-precheck.sh` 全部 PASS。
+- FSx 和节点各用专用安全组（`wrf-fsx-sg`、`wrf-fsx-client-sg`），见 `wrf-fsx-stack-deploy/references/fsx.md`。
+- `FSX_CLIENT_SG=<客户端安全组> fsx-precheck.sh` 全部 PASS（FSx 用默认安全组、客户端组是默认安全组、规则不全都会 FAIL）。
 
 ### 3. 上传节点初始化脚本
 `wrf-fsx-stack-deploy/scripts/node-bootstrap.sh` 传到 `s3://<bucket>/<prefix>/node-bootstrap.sh`。它只装运行时用到的几个包，不更新系统；栈还没编时只给 WARN，不会让节点启动失败。

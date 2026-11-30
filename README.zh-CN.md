@@ -34,6 +34,7 @@ skill 采用 Agent Skills 格式（`SKILL.md` 加 `scripts/`、`references/`）�
   `HPC_UNPINNED_SOURCES` 才放行。
 - 下载校验 TLS 证书；Noah-MP 按 WRF 发布版本固定的 commit 检出。
 - 生成的集群只允许 `--allowed-ssh-cidr`（必填）给出的网段或前缀列表访问 SSH，只用 IMDSv2，日志送 CloudWatch Logs。
+- FSx 和客户端各用专用安全组（不用 VPC 默认安全组），由 `fsx-precheck.sh` 检查。
 - 节点设置 systemd-logind `RemoveIPC=no`，MPI 共享内存不会因登出被删（否则 EFA 作业可能卡住）。
 - 编译、运行和数据目录必须属于使用它的用户，且所在路径不能被其他用户改动。
 

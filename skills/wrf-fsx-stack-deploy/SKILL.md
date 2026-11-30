@@ -13,7 +13,7 @@ compatibility: >-
   FSx for Lustre 2.15 file system, and a Graviton4 node with the ParallelCluster AL2023
   arm64 AMI where a sudo-capable regular user (ec2-user) runs the build.
 metadata:
-  version: "2.2.0"
+  version: "2.3.0"
   default-wrf-version: "4.6.0"
 ---
 
@@ -54,14 +54,14 @@ metadata:
 `aws sts get-caller-identity --profile "$AWS_PROFILE"`，把账号和 ARN 给用户核对。
 
 ### 2. 准备 FSx
-- `scripts/fsx-precheck.sh`（只读）：状态、Lustre 2.15、部署类型、与节点同 VPC/AZ、安全组 988 和 1018–1023、剩余空间、是否已装同版本 WRF。
+- `FSX_CLIENT_SG=<客户端安全组> scripts/fsx-precheck.sh`（只读）：状态、Lustre 2.15、部署类型、与节点同 VPC/AZ、FSx 和客户端都用专用安全组（不是 VPC 默认安全组）、988 和 1018–1023 双向放通、没有对公网开放、剩余空间、是否已装同版本 WRF。
 - 新建、复用、版本不匹配的处理见 `references/fsx.md`。新建必须显式指定 `FileSystemTypeVersion=2.15`。
 
 ### 3. 选编译位置
 | 方式 | 适用 | 做法 |
 |--|--|--|
 | 集群计算节点（推荐） | 集群已建好 | 在目标队列上 `sbatch scripts/build-on-compute.sbatch`，编译机的 CPU 和运行节点一致 |
-| 独立编译机 | 还没有集群 | c8g.16xlarge，ParallelCluster 的 AL2023 arm64 AMI，SSM 登录；`sudo scripts/node-bootstrap.sh --fsx-dns <dns> --mountname <name>` 挂载 FSx |
+| 独立编译机 | 还没有集群 | c8g.16xlarge，ParallelCluster 的 AL2023 arm64 AMI，SSM 登录，安全组用 `wrf-fsx-client-sg`；`sudo scripts/node-bootstrap.sh --fsx-dns <dns> --mountname <name>` 挂载 FSx |
 
 计算节点在私有子网时，需要 NAT 或 S3 网关终端节点才能访问 S3 源码缓存。
 
