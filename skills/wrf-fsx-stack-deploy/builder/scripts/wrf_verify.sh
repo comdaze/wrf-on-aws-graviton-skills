@@ -449,11 +449,16 @@ safe_case_dir() {
         [[ "${d}" == / ]] && break
         d=$(dirname -- "${d}")
     done
-    [[ -z "$(find "$1/" ! -type l \( -perm -g+w -o -perm -o+w -o \( ! -user 0 ! -user "$(id -u)" \) \) -print -quit 2>/dev/null)" ]]
+    [[ -z "$(find "$1/" -type l -print -quit 2>/dev/null)" ]] || { SMOKE_LINK=$(find "$1/" -type l -print -quit 2>/dev/null); return 1; }
+    [[ -z "$(find "$1/" \( -perm -g+w -o -perm -o+w -o \( ! -user 0 ! -user "$(id -u)" \) \) -print -quit 2>/dev/null)" ]]
 }
 if [[ -n "${SMOKE_DIR}" ]]; then
     if ! safe_case_dir "${SMOKE_DIR}"; then
-        fail "smoke: ${SMOKE_DIR} (or a directory above it) can be changed by other users, or holds group/world-writable files or files of other users; use a case directory of your own"
+        if [[ -n "${SMOKE_LINK:-}" ]]; then
+            fail "smoke: ${SMOKE_LINK} is a symlink; the case directory must not contain symlinks"
+        else
+            fail "smoke: ${SMOKE_DIR} (or a directory above it) can be changed by other users, or holds group/world-writable files or files of other users; use a case directory of your own"
+        fi
     elif [[ ! -f "${SMOKE_DIR}/namelist.input" ]] || ! compgen -G "${SMOKE_DIR}/met_em.d01.*" >/dev/null; then
         nv "smoke: ${SMOKE_DIR} needs namelist.input and met_em.d01.*"
     else

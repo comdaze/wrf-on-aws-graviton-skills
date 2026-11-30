@@ -77,6 +77,17 @@ if ! findmnt -n -t lustre /fsx >/dev/null 2>&1; then
     (( REQUIRE_STACK )) && exit 1 || exit 0
 fi
 
+# ParallelCluster mounts SharedStorage without nosuid,nodev and cannot be given mount options:
+# remount here. Only for this boot; the fstab written by ParallelCluster stays as it is.
+fsx_opts=$(findmnt -n -t lustre -o OPTIONS /fsx 2>/dev/null | head -n1 || true)
+if [[ ",${fsx_opts}," != *,nosuid,* || ",${fsx_opts}," != *,nodev,* ]]; then
+    if mount -o remount,nosuid,nodev /fsx 2>/dev/null; then
+        log "remounted /fsx with nosuid,nodev (this boot only)"
+    else
+        log "WARN: could not remount /fsx with nosuid,nodev"
+    fi
+fi
+
 if (( STACK_UNLIMITED )); then
     echo '* - stack unlimited' > /etc/security/limits.d/90-wrf-stack.conf
     log "stack limit may be raised to unlimited (new logins and jobs)"

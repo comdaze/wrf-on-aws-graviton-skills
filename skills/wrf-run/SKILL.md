@@ -55,7 +55,7 @@ metadata:
 - 中国区：直连 NCAR 很慢。先在海外机器或本机 `scripts/stage-data.sh fetch [--with-conus12km] --upload s3://<bucket>/<prefix>`，再在头节点 `stage --from s3://<bucket>/<prefix>`；节点角色需要该前缀的读权限（生成集群配置时的 `--data-s3`）。
 - skill 放在 FSx 上（例如 `/fsx/src/wrf-skills/wrf-run`，打包和解压见 `wrf-pcluster-deploy` 第 7 步），作业从那里的 `scripts/` 运行。
 - `WRF_DATA` 必须属于运行 `stage` 的用户，且它和上级目录不能被其他用户改（带粘滞位的 1777 目录如 `/fsx` 可以）。
-- **谁 stage 数据**：`run-case.sh` 只读当前用户或 root 控制的数据。每个数据目录（`matthew`、`WPS_GEOG_LOW_RES`、`v4.4_bench_conus12km`）必须有 `stage-data.sh` 写的 `.staged-from` 标记，它和往上到 `/` 的每一级属于 root 或当前用户（可写的目录必须带粘滞位），里面没有组或其他用户可写的文件、也没有其他用户的文件，否则报错退出。所以二选一：
+- **谁 stage 数据**：`run-case.sh` 只读当前用户或 root 控制的数据。每个数据目录（`matthew`、`WPS_GEOG_LOW_RES`、`v4.4_bench_conus12km`）必须有 `stage-data.sh` 写的 `.staged-from` 标记，它和往上到 `/` 的每一级属于 root 或当前用户（可写的目录必须带粘滞位），里面没有组或其他用户可写的文件、没有其他用户的文件，也不能有任何符号链接（出现就报错并给出第一个链接的路径；`stage-data.sh` 解压后发现链接同样直接报错），否则报错退出。`run-case.sh` 在 `source ${PREFIX}/scripts/env.sh` 之前还检查它是普通文件、属于 root 或当前用户、不能被组或其他用户写，所在目录往上的每一级同样规则。所以二选一：
   - 跑算例的用户自己 `stage`（各用各的 `WRF_DATA`，例如 `WRF_DATA=/fsx/wrf-runs/$(id -un)/wrf-data`，上级 `/fsx/wrf-runs` 是 1777）；
   - 管理员 `stage` 一份共享数据后 `sudo chown -R root:root /fsx/wrf-data`（之后要重新 stage 时先改回管理员所有）。
 - `stage` 把每个包解压到新目录并记下校验值；`WRF_DATA` 下已有同名目录、但不是本脚本从校验过的包解出来的，会报错退出，删掉后重跑。

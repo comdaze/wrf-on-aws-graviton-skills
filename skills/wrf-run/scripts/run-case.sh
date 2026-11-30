@@ -48,7 +48,7 @@ safe_dir_chain() {
 # marker stage-data.sh writes, it and every directory above it pass safe_dir_chain, and nothing
 # in it is group/world writable or belongs to another user. Prints the physical path.
 checked_data_dir() {
-    local dir=$1 archive=$2 real
+    local dir=$1 archive=$2 real bad
     [[ -d "${dir}" && ! -L "${dir}" ]] || { log "ERROR: ${dir} is missing or a symlink; run stage-data.sh stage" >&2; return 1; }
     real=$(cd "${dir}" && pwd -P) || return 1
     [[ -f "${real}/.staged-from" && ! -L "${real}/.staged-from" ]] &&
@@ -56,11 +56,22 @@ checked_data_dir() {
         { log "ERROR: ${dir} has no .staged-from marker for ${archive}; stage it with stage-data.sh stage" >&2; return 1; }
     safe_dir_chain "${real}" ||
         { log "ERROR: ${dir} or a directory above it can be changed by other users; stage the data yourself, or have an administrator stage it and chown -R root:root it" >&2; return 1; }
-    [[ -z "$(find "${real}/" ! -type l \( -perm -g+w -o -perm -o+w -o \( ! -user 0 ! -user "$(id -u)" \) \) -print -quit 2>/dev/null)" ]] ||
+    bad=$(find "${real}/" -type l -print -quit 2>/dev/null)
+    [[ -z "${bad}" ]] || { log "ERROR: ${bad} is a symlink; data directories must not contain symlinks; remove ${dir} and stage it again" >&2; return 1; }
+    [[ -z "$(find "${real}/" \( -perm -g+w -o -perm -o+w -o \( ! -user 0 ! -user "$(id -u)" \) \) -print -quit 2>/dev/null)" ]] ||
         { log "ERROR: ${dir} holds group/world-writable files or files of other users; stage the data yourself, or have an administrator stage it and chown -R root:root it" >&2; return 1; }
     echo "${real}"
 }
 
+# env.sh is sourced into this shell: it must be a regular file of root or this user that others
+# cannot write, in a directory chain nobody else can change.
+envsh=${PREFIX}/scripts/env.sh
+[[ -f "${envsh}" && ! -L "${envsh}" ]] || die "${envsh} is missing or not a regular file"
+read -r env_uid env_mode < <(stat -c '%u %A' -- "${envsh}") || die "cannot stat ${envsh}"
+[[ ( "${env_uid}" == 0 || "${env_uid}" == "$(id -u)" ) && "${env_mode:5:1}" != w && "${env_mode:8:1}" != w ]] ||
+    die "${envsh} must belong to root or $(id -un) and not be group/world writable; not sourcing it"
+safe_dir_chain "$(cd "$(dirname "${envsh}")" && pwd -P)" ||
+    die "$(dirname "${envsh}") or a directory above it can be changed by other users; not sourcing ${envsh}"
 set +eu
 # shellcheck disable=SC1091
 source "${PREFIX}/scripts/env.sh" 0 0 > /dev/null 2>&1

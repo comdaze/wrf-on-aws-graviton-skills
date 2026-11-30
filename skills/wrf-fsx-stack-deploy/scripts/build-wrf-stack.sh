@@ -6,15 +6,18 @@
 #   build-wrf-stack.sh start    check prerequisites and start the build in the background
 #   build-wrf-stack.sh run      same, in the foreground (for sbatch on a compute node)
 #   build-wrf-stack.sh status   stage, whether it is running, last log lines
-#   build-wrf-stack.sh verify   run ${PREFIX}/scripts/wrf_verify.sh on this node; a pass after
-#                               a failed acceptance check sets the stage from verify-failed to done
+#   build-wrf-stack.sh verify   run ${PREFIX}/scripts/wrf_verify.sh on this node (only when PREFIX and
+#                               the script are root's); a plain "verify" that passes after a failed
+#                               acceptance check sets the stage from verify-failed to done
 #
 # Run as a regular user with sudo rights (for example ec2-user), on a Graviton node that has
 # FSx for Lustre mounted at /fsx: a standalone build instance, or a compute node of the queue
 # the stack is built for (sbatch, see SKILL.md). Rerunning start resumes: the builder skips
 # modules that are already recorded in ${PREFIX}/aarch64/.world.
-# PREFIX and every directory above it must belong to root and not be group/world writable
-# (sticky directories excepted); a missing PREFIX is created that way. Keep the skill copy
+# PREFIX must belong to root and not be group/world writable (no sticky bit exception; not a
+# 1777 /fsx: use e.g. PREFIX=/fsx/wrf-stack/4.6.0), the directories above it likewise unless
+# sticky; a missing PREFIX is created that way. Existing ${PREFIX}/{scripts,aarch64,src-cache}
+# must be root's throughout, ${PREFIX}/{log,spooler} root's or this user's. Keep the skill copy
 # outside PREFIX (e.g. /fsx/src/wrf-skills), in directories of root or this user only.
 #
 # Environment:
@@ -106,22 +109,62 @@ check_builder_dir() {
     real=$(cd "${HPC_BUILDER_DIR}" && pwd -P) || die "cannot enter ${HPC_BUILDER_DIR}"
     bad=$(dir_chain_ok "${real}" root-or-me) ||
         die "${bad} (at or above HPC_BUILDER_DIR=${HPC_BUILDER_DIR}) belongs to another user or is writable by other users without the sticky bit; keep the skill copy in a directory of your own, e.g. /fsx/src/wrf-skills"
-    bad=$(find "${real}/" ! -type l \( -perm -g+w -o -perm -o+w -o \( ! -user 0 ! -user "$(id -u)" \) \) -print -quit 2>/dev/null)
+    bad=$(find "${real}/" -type l -print -quit 2>/dev/null)
+    [[ -z "${bad}" ]] ||
+        die "${bad} in HPC_BUILDER_DIR is a symlink; the skill copy must not contain symlinks (unpack a fresh copy; package-skills.sh follows links when it packs)"
+    bad=$(find "${real}/" \( -perm -g+w -o -perm -o+w -o \( ! -user 0 ! -user "$(id -u)" \) \) -print -quit 2>/dev/null)
     [[ -z "${bad}" ]] ||
         die "${bad} in HPC_BUILDER_DIR is group/world writable or belongs to another user; fix it (chmod -R go-w ${real}) or unpack a fresh copy of the skill"
 }
 
+# 0 when PREFIX $1 (a real path) is safe: it belongs to root and is not group/world writable
+# (no sticky-bit exception: anybody could then put their own entries into it), and every directory
+# above it belongs to root and is not group/world writable unless it has the sticky bit. Prints the
+# first directory that fails.
+prefix_chain_ok() {
+    local uid mode
+    read -r uid mode < <(stat -c '%u %A' -- "$1" 2>/dev/null) || { echo "$1"; return 1; }
+    if [[ "${uid}" != 0 || "${mode:5:1}" == w || "${mode:8:1}" == w ]]; then echo "$1"; return 1; fi
+    [[ "$1" == / ]] && return 0
+    dir_chain_ok "$(dirname -- "$1")" root
+}
+
 # Every library of the stack must resolve through root-owned directories that other users cannot
-# change (wrf_verify.sh checks this after the build): PREFIX and every directory above it belong
-# to root and are not group/world writable, unless they have the sticky bit.
+# change (wrf_verify.sh checks this after the build), and ${PREFIX}/scripts is run with sudo rights
+# by "verify": PREFIX belongs to root and is not group/world writable (a 1777 /fsx is not
+# acceptable as PREFIX itself), and so does every directory above it unless it is sticky.
 check_prefix_owner() {
     local bad
     if [[ ! -e "${PREFIX}" ]]; then
         sudo install -d -o root -g root -m 0755 "${PREFIX}"
     fi
     [[ -d "${PREFIX}" && ! -L "${PREFIX}" ]] || die "PREFIX=${PREFIX} must be a directory, not a symlink"
-    bad=$(dir_chain_ok "$(cd "${PREFIX}" && pwd -P)" root) ||
-        die "${bad} (PREFIX=${PREFIX} or above) must belong to root and not be group/world writable; otherwise the acceptance check fails after the build. Fix: sudo chown root:root ${bad} && sudo chmod go-w ${bad}. Keep the skill copy outside PREFIX, e.g. /fsx/src/wrf-skills"
+    bad=$(prefix_chain_ok "$(cd "${PREFIX}" && pwd -P)") ||
+        die "${bad} (PREFIX=${PREFIX} or above) must belong to root and not be group/world writable (a sticky bit is accepted only above PREFIX, not on PREFIX itself); otherwise the acceptance check fails after the build. Fix: sudo chown root:root ${bad} && sudo chmod go-w,a-t ${bad}. On a 1777 /fsx do not use PREFIX=/fsx; use a dedicated directory such as PREFIX=/fsx/wrf-stack/4.6.0. Keep the skill copy outside PREFIX, e.g. /fsx/src/wrf-skills"
+}
+
+# Paths the build writes below PREFIX (hpc_build.sh and modules/*.sh): scripts, ${SARCH} (aarch64),
+# src-cache, log, spooler. Existing ones are checked before compiling, because the build runs with
+# sudo in them and ${PREFIX}/scripts is executed by verify. Other directories under PREFIX
+# (src, wrf-runs, data) are not part of the build and are not checked.
+check_prefix_content() {
+    local p bad uid mode
+    for p in log spooler; do
+        [[ -e "${PREFIX}/${p}" || -L "${PREFIX}/${p}" ]] || continue
+        [[ ! -L "${PREFIX}/${p}" ]] || die "${PREFIX}/${p} is a symlink; remove it"
+        read -r uid mode < <(stat -c '%u %A' -- "${PREFIX}/${p}")
+        if [[ "${uid}" != 0 && "${uid}" != "$(id -u)" ]] || [[ "${mode:5:1}" == w || "${mode:8:1}" == w ]]; then
+            die "${PREFIX}/${p} must belong to root or $(id -un) and not be group/world writable. Fix: sudo chown $(id -un) ${PREFIX}/${p} && sudo chmod go-w ${PREFIX}/${p}"
+        fi
+    done
+    for p in scripts aarch64 src-cache; do
+        [[ -e "${PREFIX}/${p}" || -L "${PREFIX}/${p}" ]] || continue
+        [[ ! -L "${PREFIX}/${p}" ]] || die "${PREFIX}/${p} is a symlink; remove it"
+        # symlinks are not followed; a link itself must belong to root
+        bad=$(find "${PREFIX}/${p}" -xdev \( ! -user 0 -o \( ! -type l \( -perm -g+w -o -perm -o+w \) \) \) -print -quit 2>/dev/null)
+        [[ -z "${bad}" ]] ||
+            die "${bad} (under ${PREFIX}/${p}) does not belong to root or is group/world writable; the build and verify run it with sudo rights. Fix: sudo chown -R root:root ${PREFIX}/${p} && sudo chmod -R go-w ${PREFIX}/${p}, or remove ${PREFIX}/${p} if it is not a build of yours"
+    done
 }
 
 # Create or reuse a directory that only this user can change: owned by the user, mode 0700, not
@@ -159,6 +202,7 @@ preflight() {
         die "builder not found (expected ../builder/hpc_build.sh next to this script, or set HPC_BUILDER_DIR)"
     check_builder_dir
     check_prefix_owner
+    check_prefix_content
     local f
     for f in modules/obsgrid.sh modules/sources.lock scripts/wrf_verify.sh scripts/wrf_common.sh; do
         [[ -e "${HPC_BUILDER_DIR}/${f}" ]] || die "${HPC_BUILDER_DIR} lacks ${f}; it is not the builder this skill needs"
@@ -296,10 +340,20 @@ case "${CMD}" in
         ;;
     verify)
         # After a failed acceptance check has been fixed (for example the ownership of PREFIX),
-        # rerunning verify is enough: a pass turns the stage verify-failed into done.
+        # rerunning verify is enough: a pass without extra arguments turns the stage verify-failed
+        # into done. wrf_verify.sh runs with this user's sudo rights, so it is only started when
+        # PREFIX and the script belong to root and others cannot write them. Nothing is created.
+        [[ -d "${PREFIX}" && ! -L "${PREFIX}" ]] || die "PREFIX=${PREFIX} is not a directory (or is a symlink)"
+        bad=$(prefix_chain_ok "$(cd "${PREFIX}" && pwd -P)") ||
+            die "${bad} (PREFIX=${PREFIX} or above) must belong to root and not be group/world writable (no sticky bit on PREFIX itself); not running ${PREFIX}/scripts/wrf_verify.sh. Fix: sudo chown root:root ${bad} && sudo chmod go-w,a-t ${bad}"
+        for f in "${PREFIX}/scripts" "${PREFIX}/scripts/wrf_verify.sh"; do
+            [[ ! -L "${f}" ]] && read -r uid mode < <(stat -c '%u %A' -- "${f}" 2>/dev/null) &&
+                [[ "${uid}" == 0 && "${mode:5:1}" != w && "${mode:8:1}" != w ]] ||
+                die "${f} is missing, a symlink, or does not belong to root or is group/world writable; not running it. Fix: sudo chown -R root:root ${PREFIX}/scripts && sudo chmod -R go-w ${PREFIX}/scripts"
+        done
         rc=0
         env PREFIX="${PREFIX}" "${PREFIX}/scripts/wrf_verify.sh" "${@:2}" || rc=$?
-        if (( rc == 0 )) && [[ "$(cat "${STAGE_FILE}" 2>/dev/null)" == verify-failed ]]; then
+        if (( rc == 0 && $# == 1 )) && [[ "$(cat "${STAGE_FILE}" 2>/dev/null)" == verify-failed ]]; then
             if echo "done" 2>/dev/null > "${STAGE_FILE}"; then
                 echo "stage: verify-failed -> done"
             else

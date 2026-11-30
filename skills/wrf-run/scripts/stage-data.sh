@@ -126,6 +126,8 @@ case "${CMD}" in
             mv -T -n "${unpack}/${top}" "${dest}"
             [[ ! -e "${unpack}/${top}" ]] || { rm -rf "${unpack}"; echo "FAIL         ${dest} appeared while unpacking ${name}; remove it and rerun" >&2; exit 1; }
             rmdir "${unpack}"
+            link=$(find "${dest}" -type l -print -quit)
+            [[ -z "${link}" ]] || { echo "FAIL         ${link} in ${name} is a symlink; run-case.sh does not accept symlinks. ${dest} left in place; remove it" >&2; exit 1; }
             echo "${stamp}" > "${dest}/.staged-from"
             echo "unpacked     ${dest}"
         done

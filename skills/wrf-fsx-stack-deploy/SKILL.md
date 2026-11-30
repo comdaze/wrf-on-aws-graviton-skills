@@ -37,7 +37,7 @@ metadata:
 | 编译位置 | 是 | 独立编译机，或集群某个队列的计算节点（见第 3 步） |
 | `HPC_SRC_S3` | 中国区必填 | 源码缓存的 S3 前缀 |
 | `HPC_OPT_PROFILE` | 否 | 默认 `ieee`；`fast` 快约 3.5%，但作业必须 `ulimit -s unlimited` |
-| `PREFIX` | 否 | 默认 `/fsx`。它和往上每一级目录必须属于 root、不能被组或其他用户写（粘滞位目录除外），见第 5 步 |
+| `PREFIX` | 否 | 默认 `/fsx`。PREFIX 本身必须属于 root、不能被组或其他用户写，**不接受粘滞位**；往上每一级目录同样，但可以带粘滞位。`/fsx` 是 1777 时不要用 `PREFIX=/fsx`，改用专用目录，例如 `/fsx/wrf-stack/4.6.0`，见第 5 步 |
 
 ## 必须先问用户
 - profile 和账号核对（`aws sts get-caller-identity`）。
@@ -76,7 +76,7 @@ metadata:
 
 ### 4. 准备 skill 和源码
 - 把 skill 放到 FSx 上，例如 `/fsx/src/wrf-skills/wrf-fsx-stack-deploy`（含 `builder/`）：本机用 `wrf-pcluster-deploy/scripts/package-skills.sh --upload s3://<bucket>/<prefix>/wrf-skills.tgz` 打包上传，在节点上下载、核对 sha256 后解压（命令见 `wrf-pcluster-deploy` SKILL.md 第 7 步）。
-- skill 副本**不要放在 PREFIX 下**，也不要为了放它而以普通用户先建 PREFIX：PREFIX 必须属于 root（见第 5 步）。副本所在目录和往上每一级只能属于 root 或编译用户（可写的目录必须带粘滞位），副本里不能有组或其他用户可写的文件、也不能有其他用户的文件，否则 `build-wrf-stack.sh` 在编译前报错。
+- skill 副本**不要放在 PREFIX 下**，也不要为了放它而以普通用户先建 PREFIX：PREFIX 必须属于 root（见第 5 步）。副本所在目录和往上每一级只能属于 root 或编译用户（可写的目录必须带粘滞位），副本里不能有符号链接、组或其他用户可写的文件，也不能有其他用户的文件，否则 `build-wrf-stack.sh` 在编译前报错。
 - 中国区：在海外机器上运行 `builder/scripts/fetch_sources.sh --with-compiler --upload`（`S3_URI=s3://<bucket>/<prefix>`）准备源码缓存。
 - 每个源码包解压前按 `builder/modules/sources.lock` 校验 SHA256；没有登记的包（例如改了版本）会直接报错。确需使用时，把该包的文件名写进 `HPC_UNPINNED_SOURCES`（空格分隔，只对列出的包放行），并告诉用户。
 - 编译节点的实例角色只需要该前缀的 `s3:GetObject`（按 `sources.lock` 逐个下载，不需要 `s3:ListBucket`；ParallelCluster 的 `S3Access` 就是这样授权的）。
@@ -89,7 +89,8 @@ export HPC_SRC_S3=s3://<bucket>/<prefix> AWS_REGION=<region>   # 中国区
 scripts/build-wrf-stack.sh start      # 后台：wrf → wps → wrfda → obsgrid，然后自动验收
 scripts/build-wrf-stack.sh status     # 阶段、是否在运行、最近日志
 ```
-- 编译前检查 PREFIX：已存在时，它和往上每一级必须属于 root、不能被组或其他用户写（粘滞位目录除外），否则直接报错并给出修正命令（`sudo chown root:root <目录> && sudo chmod go-w <目录>`）；不存在时用 `sudo install -d -o root -g root -m 0755` 创建。验收要求每个库到 `/` 的路径都只有 root 能改，PREFIX 不符合时编完也过不了验收。
+- 编译前检查 PREFIX：已存在时，PREFIX 本身必须属于 root、不能被组或其他用户写（**PREFIX 本身没有粘滞位例外**，1777 的 `/fsx` 不能直接当 PREFIX，改用 `/fsx/wrf-stack/4.6.0` 这样的专用目录）；往上每一级必须属于 root、不能被组或其他用户写（粘滞位目录除外）。不合格就报错并给出修正命令（`sudo chown root:root <目录> && sudo chmod go-w,a-t <目录>`）；不存在时用 `sudo install -d -o root -g root -m 0755` 创建。
+- 同时检查构建会写的、已经存在的路径（不检查 PREFIX 下与构建无关的目录，例如 `src`、`wrf-runs`、数据目录）：`scripts`、`aarch64`、`src-cache` 的本身和整个子树必须属于 root、不能被组或其他用户写（不跟随符号链接，链接本身必须属于 root），第一个不合格的条目会在报错里列出；`log`、`spooler` 必须属于 root 或当前用户、不能被组或其他用户写、不是符号链接。原因：编译以 sudo 写这些路径，`verify` 和 `run-case.sh` 会执行或 source 其中的脚本。验收要求每个库到 `/` 的路径都只有 root 能改，PREFIX 不符合时编完也过不了验收。
 - `status` 在头节点上也能看 sbatch 在计算节点上的编译：PID 文件记录"主机名 PID 作业号"，不同主机时按 `squeue` 的作业状态显示；无法确认时显示 `on <主机> (cannot confirm from here)`，这时 `start`/`run` 不会再启动一次编译（节点已经不在时删掉 `${PREFIX}/log/wrf-stack-build.pid`）。
 - 编译目录默认在节点本地 `/var/tmp/wrf-stack-build-<用户>`（`HPC_BUILD_WORKDIR`，权限 0700；已存在时必须属于当前用户且不是符号链接），只有安装目录在 FSx 上；在 FSx 上编译慢约 3 倍。
 - `${PREFIX}/log` 和 `${PREFIX}/spooler` 属于编译栈的用户（权限 0755），验收也用这个用户跑。
@@ -98,11 +99,11 @@ scripts/build-wrf-stack.sh status     # 阶段、是否在运行、最近日志
 - `${PREFIX}/log` 里的编译和验收日志所有用户可读（不含凭证）；站点要求不可读时的做法见 `references/troubleshooting.md`。
 
 ### 6. 验收
-- 在每个队列的一个计算节点上运行 `scripts/build-wrf-stack.sh verify`（即 `/fsx/scripts/wrf_verify.sh`）。
+- 在每个队列的一个计算节点上运行 `scripts/build-wrf-stack.sh verify`（即 `${PREFIX}/scripts/wrf_verify.sh`）。它以有 sudo 权限的用户执行该脚本，所以先做 PREFIX 链检查，并要求 `${PREFIX}/scripts` 和 `wrf_verify.sh` 属于 root、不能被组或其他用户写，不合格就拒绝执行（`verify` 不创建任何东西）。
 - 检查：编译器和 MPI 来自 FSx、MPI wrapper 调用的是栈内编译器、Open MPI 带 OFI（EFA）、两 rank MPI、NetCDF classic 和 NetCDF-4 读写、所有程序 ldd 和 RPATH 不出 PREFIX、编译 CPU 与当前节点兼容。
-- 自动验收失败时 stage 为 `verify-failed`。修正原因（例如 PREFIX 的属主和权限）后**只需重跑** `scripts/build-wrf-stack.sh verify`，不用重编；通过后 stage 自动改为 `done`。
+- 自动验收失败时 stage 为 `verify-failed`。修正原因（例如 PREFIX 的属主和权限）后**只需重跑** `scripts/build-wrf-stack.sh verify`，不用重编；通过后 stage 自动改为 `done`（只对不带额外参数的 `verify`；带参数如 `verify --smoke <目录>` 照常转发但不改 stage）。
 - "libraries outside PREFIX and the OS image" 和 "library paths that non-root users can change" 是两种不同的 FAIL：前者是库的来源不对，后者是路径的属主或权限不对（见 `references/troubleshooting.md`）。
-- `--smoke <算例目录>` 只接受当前用户或 root 控制的目录（规则同 `wrf-run` 的数据检查）。
+- `--smoke <算例目录>` 只接受当前用户或 root 控制的目录（规则同 `wrf-run` 的数据检查），目录里出现任何符号链接都会拒绝。
 - `FAILURES=0` 只说明环境正确；算例用 `wrf-run` skill 的 Matthew 公开算例补测，没跑的项目如实报 NOT_VERIFIED。
 
 ## 交付和汇报

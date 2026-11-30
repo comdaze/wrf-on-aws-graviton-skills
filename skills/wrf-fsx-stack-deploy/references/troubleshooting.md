@@ -20,7 +20,7 @@
 | 重启后 `/fsx` 不见了 | FSx 没写进 fstab：`node-bootstrap.sh --fsx-dns ... --mountname ...`，集群节点用 ParallelCluster SharedStorage |
 | `wrf_verify.sh` 报 CPU 不兼容 | 栈按更新一代的 Graviton 编译，在当前节点上不能运行，用 `HPC_CPU_TARGET` 重编 |
 | `wrf_verify.sh` 报 `libraries outside PREFIX and the OS image` | 程序链接到了 PREFIX、系统库目录和 `/opt/amazon/efa` 之外的库（或经相对路径找到的库），需要按日志修正编译或运行环境 |
-| `wrf_verify.sh` 报 `library paths that non-root users can change` | 库文件本身没问题，但它或某个上级目录不属于 root，或能被组/其他用户写（常见：PREFIX 属于 ec2-user）。修正属主和权限（`sudo chown root:root <目录> && sudo chmod go-w <目录>`）后**只重跑** `build-wrf-stack.sh verify`，通过后 stage 从 `verify-failed` 变成 `done`，不用重编 |
+| `wrf_verify.sh` 报 `library paths that non-root users can change` | 库文件本身没问题，但它或某个上级目录不属于 root，或能被组/其他用户写（常见：PREFIX 属于 ec2-user，或 PREFIX=/fsx 而 /fsx 是 1777；后者改用 `/fsx/wrf-stack/4.6.0` 这样的专用目录）。修正属主和权限（`sudo chown root:root <目录> && sudo chmod go-w <目录>`）后**只重跑** `build-wrf-stack.sh verify`，通过后 stage 从 `verify-failed` 变成 `done`，不用重编 |
 | `build-wrf-stack.sh status` 显示 `on <主机> (cannot confirm from here)` | 编译记录在别的主机上、又没有可查的 Slurm 作业。到那台主机上看；确认已经不在运行（例如编译机已终止）后删掉 `${PREFIX}/log/wrf-stack-build.pid` |
 | `no sha256 pinned for <包名> in modules/sources.lock` | 选了 `sources.lock` 里没有的版本。把该包的 SHA256 登记到 `builder/modules/sources.lock`，或在确认来源可信后把该包文件名加进 `HPC_UNPINNED_SOURCES` |
 | `fsx-precheck.sh` 报 `pl-...(entries not readable)` | 安全组规则用了前缀列表，但当前凭证没有 `ec2:GetManagedPrefixListEntries`，无法确认其中没有公网地址。补上这个只读权限后重跑 |
