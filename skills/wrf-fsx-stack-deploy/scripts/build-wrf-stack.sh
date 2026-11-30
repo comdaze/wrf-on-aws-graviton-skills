@@ -93,13 +93,21 @@ preflight() {
     for f in modules/obsgrid.sh modules/sources.lock scripts/wrf_verify.sh scripts/wrf_common.sh; do
         [[ -e "${HPC_BUILDER_DIR}/${f}" ]] || die "${HPC_BUILDER_DIR} lacks ${f}; it is not the builder this skill needs"
     done
-    # record what is built: the project commit in a git checkout, else the skill version
+    # record what is built: the project commit in a git checkout; always the sha256 of the builder
+    # tree (file names and contents), so a copy outside git can be compared with a release
+    local tree_sha version
+    tree_sha=$(cd "${HPC_BUILDER_DIR}" && find . -path ./hpc_build -prune -o \( -type f -o -type l \) -print0 | LC_ALL=C sort -z |
+        xargs -0 sha256sum | sha256sum | awk '{print $1}') || tree_sha=
+    [[ "${tree_sha}" =~ ^[0-9a-f]{64}$ ]] || die "cannot compute the sha256 of ${HPC_BUILDER_DIR}"
     if git -C "${HPC_BUILDER_DIR}" rev-parse HEAD >/dev/null 2>&1; then
         [[ -z "$(git -C "${HPC_BUILDER_DIR}" status --porcelain -- .)" ]] ||
             die "${HPC_BUILDER_DIR} has uncommitted changes; commit them first so the build can be traced"
-        BUILDER_COMMIT="project=$(git -C "${HPC_BUILDER_DIR}" rev-parse --short=12 HEAD)"
+        BUILDER_COMMIT="project=$(git -C "${HPC_BUILDER_DIR}" rev-parse --short=12 HEAD) builder-sha256=${tree_sha}"
     else
-        BUILDER_COMMIT="skill-version=$(awk -F'"' '/^  version:/ {print $2; exit}' "${HPC_BUILDER_DIR}/../SKILL.md" 2>/dev/null)"
+        version=$(awk -F'"' '/^  version:/ {print $2; exit}' "${HPC_BUILDER_DIR}/../SKILL.md" 2>/dev/null)
+        [[ -n "${version}" ]] || die "not a git checkout and no version in ${HPC_BUILDER_DIR}/../SKILL.md; install the skill from a release or a git clone"
+        BUILDER_COMMIT="skill-version=${version} builder-sha256=${tree_sha}"
+        echo "builder ${HPC_BUILDER_DIR}: not a git checkout; skill ${version}, builder-sha256 ${tree_sha} (compare with the value from a trusted copy, builder/README.md)" >&2
     fi
     if [[ -n "${HPC_SRC_S3:-}" ]]; then
         [[ -n "${AWS_REGION:-}" ]] || die "HPC_SRC_S3 needs AWS_REGION"
