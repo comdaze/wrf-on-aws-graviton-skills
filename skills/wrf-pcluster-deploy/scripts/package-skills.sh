@@ -76,7 +76,7 @@ fi
 # names and contents of the builder tree): the build refuses a copy that does not match it
 tar -xzf "${tmp}" -C "${work}"
 if command -v sha256sum >/dev/null; then sum=(sha256sum); else sum=(shasum -a 256); fi
-builder_sha=$(cd "${work}/wrf-fsx-stack-deploy/builder" && find . \( -path ./hpc_build -o -name .git \) -prune -o \( -type f -o -type l \) -print0 |
+builder_sha=$(cd "${work}/wrf-fsx-stack-deploy/builder" && find . -path ./hpc_build -prune -o \( -type f -o -type l \) -print0 |
     LC_ALL=C sort -z | xargs -0 "${sum[@]}" | "${sum[@]}" | awk '{print $1}')
 [[ "${builder_sha}" =~ ^[0-9a-f]{64}$ ]] || { echo "ERROR: cannot compute the builder sha256" >&2; exit 1; }
 chmod 0644 "${tmp}"

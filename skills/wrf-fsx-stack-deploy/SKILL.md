@@ -110,7 +110,7 @@ scripts/build-wrf-stack.sh status     # 阶段、是否在运行、最近日志
 
 ## 交付和汇报
 - 用户使用方式：`source /fsx/scripts/env.sh 0 0`，WRF 在 `/fsx/aarch64/armgcc/openmpi/WRF-4.6.0`，WPS 在其下 `WPS-4.6.0`，WRFDA 在 `/fsx/aarch64/armgcc/openmpi/WRFDA-4.6.0`。
-- 汇报：项目 commit（编译日志第一行）、编译选项（`HPC_CPU_TARGET`、`HPC_OPT_PROFILE`）、验收报告路径和 PASS/FAIL、仍在计费的资源。
+- 汇报：`builder-sha256` 和 skill 版本（编译日志第一行）、编译选项（`HPC_CPU_TARGET`、`HPC_OPT_PROFILE`）、验收报告路径和 PASS/FAIL、仍在计费的资源。
 
 ## 参考文件
 - `references/sizing.md`：机型、EFA、FSx、编译选项

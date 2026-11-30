@@ -218,10 +218,11 @@ preflight() {
     for f in modules/obsgrid.sh modules/sources.lock scripts/wrf_verify.sh scripts/wrf_common.sh; do
         [[ -e "${HPC_BUILDER_DIR}/${f}" ]] || die "${HPC_BUILDER_DIR} lacks ${f}; it is not the builder this skill needs"
     done
-    # record what is built: the project commit in a git checkout; always the sha256 of the builder
-    # tree (file names and contents), so a copy outside git can be compared with a release
+    # The sha256 of the whole builder tree (file names and contents, everything but the hpc_build/
+    # work directory, a .git included) is what is verified and recorded. git is not run on the
+    # tree: its .git (or one above it) is not trusted, and git honours commands in its config.
     local tree_sha version
-    tree_sha=$(cd "${HPC_BUILDER_DIR}" && find . \( -path ./hpc_build -o -name .git \) -prune -o \( -type f -o -type l \) -print0 | LC_ALL=C sort -z |
+    tree_sha=$(cd "${HPC_BUILDER_DIR}" && find . -path ./hpc_build -prune -o \( -type f -o -type l \) -print0 | LC_ALL=C sort -z |
         xargs -0 sha256sum | sha256sum | awk '{print $1}') || tree_sha=
     [[ "${tree_sha}" =~ ^[0-9a-f]{64}$ ]] || die "cannot compute the sha256 of ${HPC_BUILDER_DIR}"
     # The builder runs with sudo rights: it must be the tree the operator vouched for, i.e. match the
@@ -232,16 +233,11 @@ preflight() {
     [[ "${HPC_BUILDER_SHA256}" =~ ^[0-9a-f]{64}$ ]] || die "HPC_BUILDER_SHA256 must be 64 lowercase hex digits"
     [[ "${tree_sha}" == "${HPC_BUILDER_SHA256}" ]] ||
         die "the builder-sha256 of ${HPC_BUILDER_DIR} differs from HPC_BUILDER_SHA256=${HPC_BUILDER_SHA256}: this copy is not the one that was packed; unpack the archive again after checking its sha256 (do not take the value from this copy)"
-    if git -C "${HPC_BUILDER_DIR}" rev-parse HEAD >/dev/null 2>&1; then
-        [[ -z "$(git -C "${HPC_BUILDER_DIR}" status --porcelain -- .)" ]] ||
-            die "${HPC_BUILDER_DIR} has uncommitted changes; commit them first so the build can be traced"
-        BUILDER_COMMIT="project=$(git -C "${HPC_BUILDER_DIR}" rev-parse --short=12 HEAD) builder-sha256=${tree_sha}"
-    else
-        version=$(awk -F'"' '/^  version:/ {print $2; exit}' "${HPC_BUILDER_DIR}/../SKILL.md" 2>/dev/null)
-        [[ -n "${version}" ]] || die "not a git checkout and no version in ${HPC_BUILDER_DIR}/../SKILL.md; install the skill from a release or a git clone"
-        BUILDER_COMMIT="skill-version=${version} builder-sha256=${tree_sha}"
-        echo "builder ${HPC_BUILDER_DIR}: not a git checkout; skill ${version}, builder-sha256 ${tree_sha} matches HPC_BUILDER_SHA256" >&2
-    fi
+    version=$(awk -F'"' '/^  version:/ {print $2; exit}' "${HPC_BUILDER_DIR}/../SKILL.md" 2>/dev/null || true)
+    [[ "${version}" =~ ^[0-9A-Za-z.+-]{1,32}$ ]] || version=unknown
+    # only builder-sha256 is verified; the skill version is what SKILL.md declares
+    BUILDER_COMMIT="builder-sha256=${tree_sha} (verified against HPC_BUILDER_SHA256) skill-version=${version} (declared, not verified)"
+    echo "builder ${HPC_BUILDER_DIR}: builder-sha256 matches HPC_BUILDER_SHA256; skill ${version} (declared in SKILL.md)" >&2
     if [[ -n "${HPC_SRC_S3:-}" ]]; then
         [[ -n "${AWS_REGION:-}" ]] || die "HPC_SRC_S3 needs AWS_REGION"
         command -v aws >/dev/null || die "HPC_SRC_S3 needs the aws CLI"
@@ -272,9 +268,9 @@ run_build() {   # runs in the background
         private_dir "${HPC_BUILD_WORKDIR}" || { echo failed-workdir > "${STAGE_FILE}"; return 1; }
         local work="${HPC_BUILD_WORKDIR}/builder"
         rm -rf "${work}" && mkdir -m 0700 "${work}"
-        tar -C "${HPC_BUILDER_DIR}" --exclude=./hpc_build --exclude=./.git -cf - . | tar -C "${work}" -xf -
+        tar -C "${HPC_BUILDER_DIR}" --exclude=./hpc_build -cf - . | tar -C "${work}" -xf -
         # the copy must match the checked builder file by file
-        diff -rq --exclude=hpc_build --exclude=.git "${HPC_BUILDER_DIR}" "${work}" > /dev/null ||
+        diff -rq --exclude=hpc_build "${HPC_BUILDER_DIR}" "${work}" > /dev/null ||
             { echo "[$(ts)] ERROR: the builder copy in ${work} differs from ${HPC_BUILDER_DIR}"; echo failed-workdir > "${STAGE_FILE}"; return 1; }
         cd "${work}"
         # mirror the hpc_build log to FSx so status works from the head node
