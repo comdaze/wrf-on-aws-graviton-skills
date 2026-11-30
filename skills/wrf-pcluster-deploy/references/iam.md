@@ -23,6 +23,3 @@ ParallelCluster 官方文档 "AWS Identity and Access Management permissions in 
 - `S3Access` 只读：`node-bootstrap.sh` 这个对象，以及给定的源码缓存和算例数据前缀。
 
 不要给节点挂 `AmazonS3FullAccess`。节点要写 S3（例如把结果传回去）时，单独为那个前缀加 `EnableWriteAccess: true`。
-
-## InfraForge 部署机
-用 InfraForge 建整套环境时，部署机的最小权限见本仓库 `iam/`。

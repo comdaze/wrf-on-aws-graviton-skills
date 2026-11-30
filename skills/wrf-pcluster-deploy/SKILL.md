@@ -14,7 +14,7 @@ compatibility: >-
   ParallelCluster user policies for the target account (aws or aws-cn partition), and an
   existing FSx for Lustre 2.15 file system in the cluster's VPC.
 metadata:
-  version: "1.2.0"
+  version: "1.2.1"
 ---
 
 # WRF 集群部署：ParallelCluster + Graviton4 + FSx for Lustre
