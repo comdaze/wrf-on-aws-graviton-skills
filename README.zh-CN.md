@@ -40,13 +40,20 @@ skill 采用 Agent Skills 格式（`SKILL.md` 加 `scripts/`、`references/`）�
 
 ## 安全相关的默认行为
 
+- builder 只有一条编译路径：aarch64（Graviton）+ Arm Compiler for Linux（`armgcc`）+ Open MPI。其他编译器和 MPI
+  连同它们不校验的下载一起删掉了；`hpc_build.sh` 拒绝其他 `-c`/`-i` 值，并在执行任何命令前校验 `-p`、`-M` 和会进入 root 命令的环境变量。
 - 每个源码包解压前按 `builder/modules/sources.lock` 校验 SHA256；没有登记的包直接报错，只有把确切文件名写进
   `HPC_UNPINNED_SOURCES` 才放行。
 - 下载校验 TLS 证书；Noah-MP 按 WRF 发布版本固定的 commit 检出。
-- 生成的集群只允许 `--allowed-ssh-cidr`（必填）给出的网段或前缀列表访问 SSH，只用 IMDSv2，日志送 CloudWatch Logs。
-- FSx 和客户端各用专用安全组（不用 VPC 默认安全组），由 `fsx-precheck.sh` 检查。
+- 生成的集群只允许 `--allowed-ssh-cidr`（必填）给出的网段或前缀列表访问 SSH（`0.0.0.0/0`、`::/0` 默认拒绝，
+  加 `--allow-ssh-from-anywhere` 才接受），只用 IMDSv2，日志送 CloudWatch Logs。`node-bootstrap.sh` 在每个节点上以 root 运行，
+  它所在的 S3 对象只能由管理员写（见 `wrf-pcluster-deploy/references/iam.md`）。
+- FSx 和客户端各用专用安全组（不用 VPC 默认安全组），规则来源只用安全组 ID，不用 CIDR 或前缀列表，否则 `fsx-precheck.sh` 判 FAIL。
+  独立节点以 `nosuid,nodev` 挂载 `/fsx`。
 - 节点设置 systemd-logind `RemoveIPC=no`，MPI 共享内存不会因登出被删（否则 EFA 作业可能卡住）。
-- 编译、运行和数据目录必须属于使用它的用户，且所在路径不能被其他用户改动。
+- 编译、运行和数据目录必须属于使用它的用户，且所在路径不能被其他用户改动。栈的 PREFIX 和往上每一级必须属于 root（编译前检查）；
+  skill 副本（例如 `/fsx/src/wrf-skills`，放在 PREFIX 之外）只能属于 root 或编译用户；算例数据必须带 `stage-data.sh` 的标记，
+  属于跑算例的用户或 root。
 
 ## 许可证
 

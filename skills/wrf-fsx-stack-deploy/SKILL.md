@@ -13,7 +13,7 @@ compatibility: >-
   FSx for Lustre 2.15 file system, and a Graviton4 node with the ParallelCluster AL2023
   arm64 AMI where a sudo-capable regular user (ec2-user) runs the build.
 metadata:
-  version: "2.3.0"
+  version: "2.4.0"
   default-wrf-version: "4.6.0"
 ---
 
@@ -37,6 +37,7 @@ metadata:
 | 编译位置 | 是 | 独立编译机，或集群某个队列的计算节点（见第 3 步） |
 | `HPC_SRC_S3` | 中国区必填 | 源码缓存的 S3 前缀 |
 | `HPC_OPT_PROFILE` | 否 | 默认 `ieee`；`fast` 快约 3.5%，但作业必须 `ulimit -s unlimited` |
+| `PREFIX` | 否 | 默认 `/fsx`。它和往上每一级目录必须属于 root、不能被组或其他用户写（粘滞位目录除外），见第 5 步 |
 
 ## 必须先问用户
 - profile 和账号核对（`aws sts get-caller-identity`）。
@@ -46,7 +47,7 @@ metadata:
 - `/fsx/aarch64/.world` 里已经有同版本 WRF：先问是验收、换 PREFIX 还是重建。
 
 ## 执行方式
-- 本地只用 AWS CLI；实例上的命令通过 `aws ssm send-command` 或 `ssm start-session` 执行。SSM 输出会被截断，用 `tail -n` 分段读。
+- 本地只用 AWS CLI；实例上的命令用 `wrf-pcluster-deploy/scripts/ssm-run.sh -i <实例 ID> [-u ec2-user] <本地脚本>`（经 `AWS-RunShellScript`）或 `ssm start-session` 执行。SSM 输出会被截断，长输出写到文件后用 `tail -n` 分段读。
 - 编译约 1 小时，必须后台运行；本地只查 `build-wrf-stack.sh status`，不要阻塞会话。
 - 汇报时间用北京时间。文件里只写占位符，不写真实账号、bucket、资源 ID。
 
@@ -56,7 +57,13 @@ metadata:
 `aws sts get-caller-identity --profile "$AWS_PROFILE"`，把账号和 ARN 给用户核对。
 
 ### 2. 准备 FSx
-- `FSX_CLIENT_SG=<客户端安全组> scripts/fsx-precheck.sh`（只读）：状态、Lustre 2.15、部署类型、与节点同 VPC/AZ、FSx 和客户端都用专用安全组（不是 VPC 默认安全组）、988 和 1018–1023 双向放通、没有对公网开放、剩余空间、是否已装同版本 WRF。
+- 只读检查（`FSX_ID`、`SUBNET_ID`、`AWS_REGION` 必填，`AWS_PROFILE` 可选）：
+  ```bash
+  FSX_ID=<fs-id> SUBNET_ID=<节点子网> AWS_REGION=<region> [AWS_PROFILE=<profile>] \
+    FSX_CLIENT_SG=<客户端安全组 sg-...> scripts/fsx-precheck.sh
+  ```
+  检查状态、Lustre 2.15、部署类型、与节点同 VPC/AZ、FSx 和客户端都用专用安全组（不是 VPC 默认安全组）、988 和 1018–1023 双向放通、
+  规则来源只用安全组 ID（FSx 组的 Lustre 端口规则或客户端组的入站规则用了 CIDR 或前缀列表都判 FAIL）、没有对公网开放、剩余空间、是否已装同版本 WRF。
 - 新建、复用、版本不匹配的处理见 `references/fsx.md`。新建必须显式指定 `FileSystemTypeVersion=2.15`。
 
 ### 3. 选编译位置
@@ -68,7 +75,8 @@ metadata:
 计算节点在私有子网时，需要 NAT 或 S3 网关终端节点才能访问 S3 源码缓存。
 
 ### 4. 准备 skill 和源码
-- 把整个 skill 目录（含 `builder/`）放到 FSx 上，例如 `/fsx/src/wrf-fsx-stack-deploy`。中国区访问 GitHub 慢时，打成 tar 包经 S3 传过去。
+- 把 skill 放到 FSx 上，例如 `/fsx/src/wrf-skills/wrf-fsx-stack-deploy`（含 `builder/`）：本机用 `wrf-pcluster-deploy/scripts/package-skills.sh --upload s3://<bucket>/<prefix>/wrf-skills.tgz` 打包上传，在节点上下载、核对 sha256 后解压（命令见 `wrf-pcluster-deploy` SKILL.md 第 7 步）。
+- skill 副本**不要放在 PREFIX 下**，也不要为了放它而以普通用户先建 PREFIX：PREFIX 必须属于 root（见第 5 步）。副本所在目录和往上每一级只能属于 root 或编译用户（可写的目录必须带粘滞位），副本里不能有组或其他用户可写的文件、也不能有其他用户的文件，否则 `build-wrf-stack.sh` 在编译前报错。
 - 中国区：在海外机器上运行 `builder/scripts/fetch_sources.sh --with-compiler --upload`（`S3_URI=s3://<bucket>/<prefix>`）准备源码缓存。
 - 每个源码包解压前按 `builder/modules/sources.lock` 校验 SHA256；没有登记的包（例如改了版本）会直接报错。确需使用时，把该包的文件名写进 `HPC_UNPINNED_SOURCES`（空格分隔，只对列出的包放行），并告诉用户。
 - 编译节点的实例角色只需要该前缀的 `s3:GetObject`（按 `sources.lock` 逐个下载，不需要 `s3:ListBucket`；ParallelCluster 的 `S3Access` 就是这样授权的）。
@@ -76,18 +84,25 @@ metadata:
 ### 5. 编译
 以 ec2-user 运行（不能用 root：ACfL 安装器用 root 会注册 RPM，覆盖其他安装）：
 ```bash
+export PREFIX=/fsx                                               # 默认值；非默认时每条命令都要带上
 export HPC_SRC_S3=s3://<bucket>/<prefix> AWS_REGION=<region>   # 中国区
 scripts/build-wrf-stack.sh start      # 后台：wrf → wps → wrfda → obsgrid，然后自动验收
-scripts/build-wrf-stack.sh status     # 阶段、最近日志
+scripts/build-wrf-stack.sh status     # 阶段、是否在运行、最近日志
 ```
+- 编译前检查 PREFIX：已存在时，它和往上每一级必须属于 root、不能被组或其他用户写（粘滞位目录除外），否则直接报错并给出修正命令（`sudo chown root:root <目录> && sudo chmod go-w <目录>`）；不存在时用 `sudo install -d -o root -g root -m 0755` 创建。验收要求每个库到 `/` 的路径都只有 root 能改，PREFIX 不符合时编完也过不了验收。
+- `status` 在头节点上也能看 sbatch 在计算节点上的编译：PID 文件记录"主机名 PID 作业号"，不同主机时按 `squeue` 的作业状态显示；无法确认时显示 `on <主机> (cannot confirm from here)`，这时 `start`/`run` 不会再启动一次编译（节点已经不在时删掉 `${PREFIX}/log/wrf-stack-build.pid`）。
 - 编译目录默认在节点本地 `/var/tmp/wrf-stack-build-<用户>`（`HPC_BUILD_WORKDIR`，权限 0700；已存在时必须属于当前用户且不是符号链接），只有安装目录在 FSx 上；在 FSx 上编译慢约 3 倍。
 - `${PREFIX}/log` 和 `${PREFIX}/spooler` 属于编译栈的用户（权限 0755），验收也用这个用户跑。
 - 实测耗时（c8g.16xlarge）：编译器、Open MPI、依赖库和 WRF 约 28–40 分钟，WPS 1 分钟，WRFDA 约 12 分钟，OBSGRID 约 20 秒。
-- 失败时 stage 为 `failed-<模块>`，按 `status` 打印的日志找第一处错误，修复后重新 `start`，已完成的模块会跳过。常见问题见 `references/troubleshooting.md`。
+- 任何模块失败，`hpc_build.sh` 都以非 0 退出，stage 为 `failed-<模块>`；按 `status` 打印的日志找第一处错误，修复后重新 `start`，已完成的模块会跳过。常见问题见 `references/troubleshooting.md`。
+- `${PREFIX}/log` 里的编译和验收日志所有用户可读（不含凭证）；站点要求不可读时的做法见 `references/troubleshooting.md`。
 
 ### 6. 验收
 - 在每个队列的一个计算节点上运行 `scripts/build-wrf-stack.sh verify`（即 `/fsx/scripts/wrf_verify.sh`）。
 - 检查：编译器和 MPI 来自 FSx、MPI wrapper 调用的是栈内编译器、Open MPI 带 OFI（EFA）、两 rank MPI、NetCDF classic 和 NetCDF-4 读写、所有程序 ldd 和 RPATH 不出 PREFIX、编译 CPU 与当前节点兼容。
+- 自动验收失败时 stage 为 `verify-failed`。修正原因（例如 PREFIX 的属主和权限）后**只需重跑** `scripts/build-wrf-stack.sh verify`，不用重编；通过后 stage 自动改为 `done`。
+- "libraries outside PREFIX and the OS image" 和 "library paths that non-root users can change" 是两种不同的 FAIL：前者是库的来源不对，后者是路径的属主或权限不对（见 `references/troubleshooting.md`）。
+- `--smoke <算例目录>` 只接受当前用户或 root 控制的目录（规则同 `wrf-run` 的数据检查）。
 - `FAILURES=0` 只说明环境正确；算例用 `wrf-run` skill 的 Matthew 公开算例补测，没跑的项目如实报 NOT_VERIFIED。
 
 ## 交付和汇报

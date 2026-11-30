@@ -45,16 +45,24 @@ Not covered yet:
 
 ## Security defaults
 
+- The builder has one path only: aarch64 (Graviton) + Arm Compiler for Linux (`armgcc`) + Open MPI. Other
+  compilers and MPIs were removed with their unchecked downloads; `hpc_build.sh` rejects other `-c`/`-i` values
+  and checks `-p`, `-M` and the environment values that reach root commands before it runs anything.
 - Every source archive is checked against the SHA256 in `builder/modules/sources.lock` before it is extracted; an
   archive that is not listed stops the build unless its exact file name is in `HPC_UNPINNED_SOURCES`.
 - Downloads verify TLS certificates; Noah-MP is checked out at the commit each WRF release pins.
-- The generated cluster allows SSH only from the CIDR or prefix list given with `--allowed-ssh-cidr` (required),
-  uses IMDSv2 only, and sends its logs to CloudWatch Logs.
-- The FSx and its clients use dedicated security groups (never the VPC default group), checked by
-  `fsx-precheck.sh`.
+- The generated cluster allows SSH only from the CIDR or prefix list given with `--allowed-ssh-cidr` (required;
+  `0.0.0.0/0` and `::/0` are refused unless `--allow-ssh-from-anywhere` is given), uses IMDSv2 only, and sends its
+  logs to CloudWatch Logs. Only administrators should be able to write the S3 object of `node-bootstrap.sh`, which
+  every node runs as root (see `wrf-pcluster-deploy/references/iam.md`).
+- The FSx and its clients use dedicated security groups (never the VPC default group) whose rules take security
+  group IDs as sources, not CIDRs or prefix lists; `fsx-precheck.sh` fails otherwise. `/fsx` is mounted
+  `nosuid,nodev` on standalone nodes.
 - Nodes set systemd-logind `RemoveIPC=no`, so MPI shared memory survives logouts (without it, EFA jobs can hang).
 - Build, run and data directories must belong to the user who uses them and sit in a path that other users
-  cannot change.
+  cannot change. The stack PREFIX and every directory above it must belong to root (checked before the build).
+  The skill copy (e.g. `/fsx/src/wrf-skills`, outside PREFIX) must belong to root or the build user. Case data
+  must carry the `stage-data.sh` marker and belong to the user who runs the case, or to root.
 
 ## License
 

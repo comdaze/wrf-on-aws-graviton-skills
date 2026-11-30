@@ -25,7 +25,11 @@ for p in 988 1018-1023; do
 done
 ```
 
-检查：`FSX_ID=<fs-id> SUBNET_ID=<子网> FSX_CLIENT_SG=$CLIENT_SG scripts/fsx-precheck.sh`，安全组相关的项目全部 PASS。
+检查（`FSX_ID`、`SUBNET_ID`、`AWS_REGION` 必填，`AWS_PROFILE` 可选）：
+```bash
+FSX_ID=<fs-id> SUBNET_ID=<节点子网> AWS_REGION=<region> AWS_PROFILE=<profile> FSX_CLIENT_SG=$CLIENT_SG scripts/fsx-precheck.sh
+```
+安全组相关的项目全部 PASS。FSx 组覆盖 Lustre 端口（或全部端口）的规则、以及客户端组的入站规则，只要来源里有 CIDR（含私有网段、IPv6）或前缀列表，都判 FAIL：改成安全组 ID。
 
 ## 现有 FSx 用的是默认安全组
 `fsx-precheck.sh` 报 `the FSx uses the VPC default security group` 时，按下面的顺序迁移，不用重建 FSx。每一步改安全组前都先问用户。
@@ -47,7 +51,7 @@ done
    aws ec2 modify-network-interface-attribute --network-interface-id <eni> --groups "$FSX_SG"
    ```
    去掉之前，确认已经没有只靠默认安全组访问 FSx 的客户端，否则它们会断开。
-6. 重跑 `FSX_CLIENT_SG=$CLIENT_SG scripts/fsx-precheck.sh`。
+6. 重跑 `FSX_ID=<fs-id> SUBNET_ID=<节点子网> AWS_REGION=<region> FSX_CLIENT_SG=$CLIENT_SG scripts/fsx-precheck.sh`。
 
 ## 挂载
 ```bash
@@ -61,10 +65,10 @@ sudo mount -t lustre -o noatime,flock,nosuid,nodev "${FSX_DNS}@tcp:/${FSX_MOUNTN
 1. 先告诉用户持续费用（容量 × 吞吐档位），等用户确认。
 2. 按上文建好 `wrf-fsx-sg` 和 `wrf-fsx-client-sg`。
 3. 创建参数：Persistent 2、SSD、`FileSystemTypeVersion=2.15`、LZ4，子网为 `$SUBNET_ID`，安全组只用 `wrf-fsx-sg`（`--security-group-ids "$FSX_SG"`）。
-4. 等状态变为 AVAILABLE，再运行 `FSX_CLIENT_SG=$CLIENT_SG scripts/fsx-precheck.sh`，全部 PASS 后继续。
+4. 等状态变为 AVAILABLE，再运行 `FSX_ID=<fs-id> SUBNET_ID=<节点子网> AWS_REGION=<region> FSX_CLIENT_SG=$CLIENT_SG scripts/fsx-precheck.sh`，全部 PASS 后继续。
 
 ## 分支二：复用
-1. 运行 `FSX_CLIENT_SG=<客户端安全组> scripts/fsx-precheck.sh`。版本不是 2.15，或者与子网不在同一 VPC 或 AZ 时，不要复用。FSx 用的是默认安全组时，先按"现有 FSx 用的是默认安全组"迁移。
+1. 运行 `FSX_ID=<fs-id> SUBNET_ID=<节点子网> AWS_REGION=<region> FSX_CLIENT_SG=<客户端安全组> scripts/fsx-precheck.sh`。版本不是 2.15，或者与子网不在同一 VPC 或 AZ 时，不要复用。FSx 用的是默认安全组时，先按"现有 FSx 用的是默认安全组"迁移。
 2. 如果 `/fsx/aarch64/.world` 里已有同版本 WRF（`fsx-precheck.sh` 会给 WARN），先问用户选哪种做法：
    - 直接验收（SKILL.md 第 6 步）
    - 换一个版本目录

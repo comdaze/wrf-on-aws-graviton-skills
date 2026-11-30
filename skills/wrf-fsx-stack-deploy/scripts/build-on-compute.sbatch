@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build the WRF stack on a compute node of the queue it will run on, so the CPU matches.
 # Submit from the head node with the variables below exported, for example:
-#   export WRF_SKILL_SCRIPTS=/fsx/src/wrf-fsx-stack-deploy/scripts   # the skill copied to FSx, with builder/
+#   export WRF_SKILL_SCRIPTS=/fsx/src/wrf-skills/wrf-fsx-stack-deploy/scripts   # the skill on FSx (not under PREFIX), with builder/
 #   export HPC_SRC_S3=s3://<bucket>/<prefix> AWS_REGION=<region>     # China regions
 #   sbatch --partition=<queue> $WRF_SKILL_SCRIPTS/build-on-compute.sbatch
 # Progress: $WRF_SKILL_SCRIPTS/build-wrf-stack.sh status (log in /fsx/log/wrf-stack-build.log)

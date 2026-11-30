@@ -19,10 +19,26 @@
 | 以 root 跑 mpirun 失败 | 用普通用户；`wrf_verify.sh` 检测到 root 会自动允许并给 WARN |
 | 重启后 `/fsx` 不见了 | FSx 没写进 fstab：`node-bootstrap.sh --fsx-dns ... --mountname ...`，集群节点用 ParallelCluster SharedStorage |
 | `wrf_verify.sh` 报 CPU 不兼容 | 栈按更新一代的 Graviton 编译，在当前节点上不能运行，用 `HPC_CPU_TARGET` 重编 |
+| `wrf_verify.sh` 报 `libraries outside PREFIX and the OS image` | 程序链接到了 PREFIX、系统库目录和 `/opt/amazon/efa` 之外的库（或经相对路径找到的库），需要按日志修正编译或运行环境 |
+| `wrf_verify.sh` 报 `library paths that non-root users can change` | 库文件本身没问题，但它或某个上级目录不属于 root，或能被组/其他用户写（常见：PREFIX 属于 ec2-user）。修正属主和权限（`sudo chown root:root <目录> && sudo chmod go-w <目录>`）后**只重跑** `build-wrf-stack.sh verify`，通过后 stage 从 `verify-failed` 变成 `done`，不用重编 |
+| `build-wrf-stack.sh status` 显示 `on <主机> (cannot confirm from here)` | 编译记录在别的主机上、又没有可查的 Slurm 作业。到那台主机上看；确认已经不在运行（例如编译机已终止）后删掉 `${PREFIX}/log/wrf-stack-build.pid` |
 | `no sha256 pinned for <包名> in modules/sources.lock` | 选了 `sources.lock` 里没有的版本。把该包的 SHA256 登记到 `builder/modules/sources.lock`，或在确认来源可信后把该包文件名加进 `HPC_UNPINNED_SOURCES` |
 | `fsx-precheck.sh` 报 `pl-...(entries not readable)` | 安全组规则用了前缀列表，但当前凭证没有 `ec2:GetManagedPrefixListEntries`，无法确认其中没有公网地址。补上这个只读权限后重跑 |
 | `HPC_SRC_CACHE=... must belong to root or <用户>` | 源码缓存目录能被其他用户写，里面的包会以 root 编译安装。改成 root 或编译用户所有、权限 0755 |
 | `... is not a directory owned by <用户> (or is a symlink)` | 编译目录 `HPC_BUILD_WORKDIR` 被别人预先建好或是符号链接。删除后重试，或换一个自己的目录 |
+| `... (PREFIX=... or above) must belong to root and not be group/world writable` | PREFIX 或它的某个上级目录属于普通用户（常见：先以 ec2-user 建了 PREFIX 来放 skill 副本）。按提示 `sudo chown root:root <目录> && sudo chmod go-w <目录>`，skill 副本移到 PREFIX 之外（例如 `/fsx/src/wrf-skills`） |
+| `... (at or above HPC_BUILDER_DIR=...) belongs to another user ...` 或 `... in HPC_BUILDER_DIR is group/world writable ...` | skill 副本放在别人能改的目录里，或解压后权限带了组/其他用户写。放到自己的目录，`chmod -R go-w`，或重新解压一份 |
+| `-c ...: only armgcc` / `-i ...: only openmpi` | builder 只支持 Arm Compiler for Linux（armgcc）+ Open MPI，其他编译器和 MPI 已删除 |
+| `CMake 3.18 or later is needed` | 节点上没有系统 CMake：`sudo dnf -y install cmake`（AL2023 的 CMake 满足要求） |
+
+## 日志的可见性
+- `${PREFIX}/log` 属于编译用户、权限 0755：编译日志（`wrf-stack-build.log`、`hpc_build-<主机>.log`）和验收报告（`wrf-verify-*.log`）所有用户可读。
+  里面是编译命令、路径、版本、主机名和检查结果，不含凭证（S3 访问用实例角色，脚本不打印环境变量）。
+- 站点要求日志不能被其他用户读时：`sudo chmod 750 ${PREFIX}/log`（需要时 `sudo chgrp <管理组> ${PREFIX}/log`），
+  已有文件 `chmod o-r`。影响：其他用户的 `build-wrf-stack.sh status` 看不到进度；
+  `cluster-acceptance.sh` 和验收报告默认写在 `${PREFIX}/log` 下，只能由编译用户（或该组成员）运行和查看；
+  `wrf_verify.sh` 本身不受影响（其他用户运行时报告默认写到 `/tmp`）。
+- 审计：AWS API 操作看账号的 CloudTrail；节点上的 bootstrap 输出和 Slurm 日志在集群的 CloudWatch Logs 日志组里（见 `wrf-pcluster-deploy` SKILL.md 第 4 步）。
 
 ## 中国区下载
 - 直连 GitHub 和 Arm 官网只有 20–60 KB/s，2 GB 的编译器包要几个小时。

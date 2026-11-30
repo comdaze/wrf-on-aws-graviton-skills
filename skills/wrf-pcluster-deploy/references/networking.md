@@ -22,7 +22,11 @@ aws ec2 describe-vpc-endpoints --filters Name=vpc-id,Values=<vpc> --query 'VpcEn
 ParallelCluster 给头节点和计算节点各建一个安全组（配置里不写 `SecurityGroups` 时），生成的配置不覆盖它们。但 FSx 独立于集群，事先引用不到这两个组，所以：
 - FSx 用专用的 `wrf-fsx-sg`，节点额外挂专用的 `wrf-fsx-client-sg`（`--fsx-client-sg`，写进 `AdditionalSecurityGroups`）。两个组的规则和创建命令见 `wrf-fsx-stack-deploy/references/fsx.md`。
 - 不要把 VPC 默认安全组，或 FSx 自己的安全组，当作 `--fsx-client-sg`：节点会继承那个组的全部规则。
-- 生成配置前运行 `FSX_CLIENT_SG=<sg> fsx-precheck.sh`，安全组相关的项目全部 PASS。
+- 生成配置前运行下面的检查（`FSX_ID`、`SUBNET_ID`、`AWS_REGION` 必填，`AWS_PROFILE` 可选），安全组相关的项目全部 PASS；规则来源只能是安全组 ID，用了 CIDR 或前缀列表会 FAIL：
+  ```bash
+  FSX_ID=<fs-id> SUBNET_ID=<计算子网> AWS_REGION=<region> AWS_PROFILE=<profile> FSX_CLIENT_SG=<sg-...> \
+    wrf-fsx-stack-deploy/scripts/fsx-precheck.sh
+  ```
 
 ## EFA
 - EFA 流量要求节点之间所有流量互通。ParallelCluster 自动建的计算节点安全组带自引用规则，满足要求；自带安全组时要加"本安全组所有流量"的入站和出站规则。
