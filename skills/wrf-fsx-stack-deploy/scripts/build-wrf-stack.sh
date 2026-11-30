@@ -221,7 +221,7 @@ preflight() {
     # record what is built: the project commit in a git checkout; always the sha256 of the builder
     # tree (file names and contents), so a copy outside git can be compared with a release
     local tree_sha version
-    tree_sha=$(cd "${HPC_BUILDER_DIR}" && find . -path ./hpc_build -prune -o \( -type f -o -type l \) -print0 | LC_ALL=C sort -z |
+    tree_sha=$(cd "${HPC_BUILDER_DIR}" && find . \( -path ./hpc_build -o -name .git \) -prune -o \( -type f -o -type l \) -print0 | LC_ALL=C sort -z |
         xargs -0 sha256sum | sha256sum | awk '{print $1}') || tree_sha=
     [[ "${tree_sha}" =~ ^[0-9a-f]{64}$ ]] || die "cannot compute the sha256 of ${HPC_BUILDER_DIR}"
     # The builder runs with sudo rights: it must be the tree the operator vouched for, i.e. match the
@@ -231,7 +231,7 @@ preflight() {
         die "set HPC_BUILDER_SHA256 to the builder-sha256 that package-skills.sh printed on the machine where the skills were packed (for a git clone, the value of the command in builder/README.md on a trusted clone); the builder runs with sudo rights"
     [[ "${HPC_BUILDER_SHA256}" =~ ^[0-9a-f]{64}$ ]] || die "HPC_BUILDER_SHA256 must be 64 lowercase hex digits"
     [[ "${tree_sha}" == "${HPC_BUILDER_SHA256}" ]] ||
-        die "the builder-sha256 of ${HPC_BUILDER_DIR} is ${tree_sha}, not HPC_BUILDER_SHA256=${HPC_BUILDER_SHA256}: this copy is not the one that was packed; unpack the archive again after checking its sha256"
+        die "the builder-sha256 of ${HPC_BUILDER_DIR} differs from HPC_BUILDER_SHA256=${HPC_BUILDER_SHA256}: this copy is not the one that was packed; unpack the archive again after checking its sha256 (do not take the value from this copy)"
     if git -C "${HPC_BUILDER_DIR}" rev-parse HEAD >/dev/null 2>&1; then
         [[ -z "$(git -C "${HPC_BUILDER_DIR}" status --porcelain -- .)" ]] ||
             die "${HPC_BUILDER_DIR} has uncommitted changes; commit them first so the build can be traced"

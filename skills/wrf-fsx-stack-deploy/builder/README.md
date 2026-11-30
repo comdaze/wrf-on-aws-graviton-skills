@@ -42,10 +42,10 @@
 直接在这里改。改完先提交，再用 `../scripts/build-wrf-stack.sh` 在新的 PREFIX 下重新编译并验收（见 `../SKILL.md`）；
 `build-wrf-stack.sh` 拒绝从有未提交改动的目录编译，编译日志第一行记录项目 commit 和 `builder-sha256`。
 
-`builder-sha256` 是这个目录（不含 `hpc_build/`）所有文件名和内容的 sha256。
+`builder-sha256` 是这个目录（不含 `hpc_build/` 和 `.git`）所有文件名和内容的 sha256。
 `build-wrf-stack.sh` 总是要求用 `HPC_BUILDER_SHA256` 给出期望值（`package-skills.sh` 打包时打印），不一致就拒绝编译；
 git clone 也一样，因为目录里的 `.git` 不能替自己作证。手工核对或给 git clone 取值时，用同一条命令在可信的副本（git clone 的对应 commit）上算一次，两边一致才说明编译用的是同一份代码：
 
 ```bash
-cd builder && find . -path ./hpc_build -prune -o \( -type f -o -type l \) -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum
+cd builder && find . \( -path ./hpc_build -o -name .git \) -prune -o \( -type f -o -type l \) -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum
 ```
