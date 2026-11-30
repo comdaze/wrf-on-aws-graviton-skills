@@ -16,8 +16,8 @@
 # modules that are already recorded in ${PREFIX}/aarch64/.world.
 # PREFIX must belong to root and not be group/world writable (no sticky bit exception; not a
 # 1777 /fsx: use e.g. PREFIX=/fsx/wrf-stack/4.6.0), the directories above it likewise unless
-# sticky; a missing PREFIX is created that way. Existing ${PREFIX}/{scripts,aarch64,src-cache}
-# must be root's throughout, ${PREFIX}/{log,spooler} root's or this user's. Keep the skill copy
+# sticky; a missing PREFIX is created that way. Existing ${PREFIX}/{scripts,src-cache} must be
+# root's throughout, ${PREFIX}/{aarch64,log,spooler} root's or this user's. Keep the skill copy
 # outside PREFIX (e.g. /fsx/src/wrf-skills), in directories of root or this user only.
 #
 # Environment:
@@ -157,13 +157,22 @@ check_prefix_content() {
             die "${PREFIX}/${p} must belong to root or $(id -un) and not be group/world writable. Fix: sudo chown $(id -un) ${PREFIX}/${p} && sudo chmod go-w ${PREFIX}/${p}"
         fi
     done
-    for p in scripts aarch64 src-cache; do
+    # scripts and src-cache are written by root only. In aarch64 the builder installs the libraries
+    # as root but compiles WRF, WPS, WRFDA and OBSGRID as the build user, so a resumed build finds
+    # this user's files there: root or this user, nobody else. Symlinks are not followed; a link
+    # itself must belong to an allowed owner.
+    for p in scripts src-cache aarch64; do
         [[ -e "${PREFIX}/${p}" || -L "${PREFIX}/${p}" ]] || continue
         [[ ! -L "${PREFIX}/${p}" ]] || die "${PREFIX}/${p} is a symlink; remove it"
-        # symlinks are not followed; a link itself must belong to root
-        bad=$(find "${PREFIX}/${p}" -xdev \( ! -user 0 -o \( ! -type l \( -perm -g+w -o -perm -o+w \) \) \) -print -quit 2>/dev/null)
-        [[ -z "${bad}" ]] ||
-            die "${bad} (under ${PREFIX}/${p}) does not belong to root or is group/world writable; the build and verify run it with sudo rights. Fix: sudo chown -R root:root ${PREFIX}/${p} && sudo chmod -R go-w ${PREFIX}/${p}, or remove ${PREFIX}/${p} if it is not a build of yours"
+        if [[ "${p}" == aarch64 ]]; then
+            bad=$(find "${PREFIX}/${p}" -xdev \( \( ! -user 0 ! -user "$(id -u)" \) -o \( ! -type l \( -perm -g+w -o -perm -o+w \) \) \) -print -quit 2>/dev/null)
+            [[ -z "${bad}" ]] ||
+                die "${bad} (under ${PREFIX}/${p}) belongs to another user or is group/world writable; the build runs with sudo rights there. Fix: sudo chmod -R go-w ${PREFIX}/${p} for writable entries; remove ${PREFIX}/${p} if it is not a build of root or $(id -un)"
+        else
+            bad=$(find "${PREFIX}/${p}" -xdev \( ! -user 0 -o \( ! -type l \( -perm -g+w -o -perm -o+w \) \) \) -print -quit 2>/dev/null)
+            [[ -z "${bad}" ]] ||
+                die "${bad} (under ${PREFIX}/${p}) does not belong to root or is group/world writable; the build and verify run it with sudo rights. Fix: sudo chown -R root:root ${PREFIX}/${p} && sudo chmod -R go-w ${PREFIX}/${p}, or remove ${PREFIX}/${p} if it is not a build of yours"
+        fi
     done
 }
 
@@ -351,6 +360,10 @@ case "${CMD}" in
                 [[ "${uid}" == 0 && "${mode:5:1}" != w && "${mode:8:1}" != w ]] ||
                 die "${f} is missing, a symlink, or does not belong to root or is group/world writable; not running it. Fix: sudo chown -R root:root ${PREFIX}/scripts && sudo chmod -R go-w ${PREFIX}/scripts"
         done
+        # wrf_verify.sh sources env.sh, compiler.sh and mpi_settings.sh from the same directory
+        bad=$(find "${PREFIX}/scripts/" -mindepth 1 \( -type l -o ! -user 0 -o -perm -g+w -o -perm -o+w \) -print -quit 2>/dev/null)
+        [[ -z "${bad}" ]] ||
+            die "${bad} is a symlink, does not belong to root or is group/world writable; not running ${PREFIX}/scripts/wrf_verify.sh. Fix: sudo chown -R root:root ${PREFIX}/scripts && sudo chmod -R go-w ${PREFIX}/scripts"
         rc=0
         env PREFIX="${PREFIX}" "${PREFIX}/scripts/wrf_verify.sh" "${@:2}" || rc=$?
         if (( rc == 0 && $# == 1 )) && [[ "$(cat "${STAGE_FILE}" 2>/dev/null)" == verify-failed ]]; then

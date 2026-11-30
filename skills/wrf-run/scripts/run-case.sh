@@ -72,6 +72,9 @@ read -r env_uid env_mode < <(stat -c '%u %A' -- "${envsh}") || die "cannot stat 
     die "${envsh} must belong to root or $(id -un) and not be group/world writable; not sourcing it"
 safe_dir_chain "$(cd "$(dirname "${envsh}")" && pwd -P)" ||
     die "$(dirname "${envsh}") or a directory above it can be changed by other users; not sourcing ${envsh}"
+# env.sh in turn sources compiler.sh and mpi_settings.sh from the same directory
+bad=$(find "${PREFIX}/scripts/" -mindepth 1 \( -type l -o \( ! -user 0 ! -user "$(id -u)" \) -o -perm -g+w -o -perm -o+w \) -print -quit 2>/dev/null)
+[[ -z "${bad}" ]] || die "${bad} is a symlink, belongs to another user or is group/world writable; not sourcing ${envsh}"
 set +eu
 # shellcheck disable=SC1091
 source "${PREFIX}/scripts/env.sh" 0 0 > /dev/null 2>&1

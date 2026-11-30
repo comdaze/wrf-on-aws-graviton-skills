@@ -90,7 +90,7 @@ scripts/build-wrf-stack.sh start      # 后台：wrf → wps → wrfda → obsgr
 scripts/build-wrf-stack.sh status     # 阶段、是否在运行、最近日志
 ```
 - 编译前检查 PREFIX：已存在时，PREFIX 本身必须属于 root、不能被组或其他用户写（**PREFIX 本身没有粘滞位例外**，1777 的 `/fsx` 不能直接当 PREFIX，改用 `/fsx/wrf-stack/4.6.0` 这样的专用目录）；往上每一级必须属于 root、不能被组或其他用户写（粘滞位目录除外）。不合格就报错并给出修正命令（`sudo chown root:root <目录> && sudo chmod go-w,a-t <目录>`）；不存在时用 `sudo install -d -o root -g root -m 0755` 创建。
-- 同时检查构建会写的、已经存在的路径（不检查 PREFIX 下与构建无关的目录，例如 `src`、`wrf-runs`、数据目录）：`scripts`、`aarch64`、`src-cache` 的本身和整个子树必须属于 root、不能被组或其他用户写（不跟随符号链接，链接本身必须属于 root），第一个不合格的条目会在报错里列出；`log`、`spooler` 必须属于 root 或当前用户、不能被组或其他用户写、不是符号链接。原因：编译以 sudo 写这些路径，`verify` 和 `run-case.sh` 会执行或 source 其中的脚本。验收要求每个库到 `/` 的路径都只有 root 能改，PREFIX 不符合时编完也过不了验收。
+- 同时检查构建会写的、已经存在的路径（不检查 PREFIX 下与构建无关的目录，例如 `src`、`wrf-runs`、数据目录）：`scripts`、`src-cache` 的本身和整个子树必须属于 root、不能被组或其他用户写；`aarch64` 的整个子树必须属于 root 或当前用户（库由 root 安装，WRF、WPS、WRFDA、OBSGRID 以编译用户的身份编译）、不能被组或其他用户写；都不跟随符号链接，链接本身的属主也按同样规则检查，第一个不合格的条目会在报错里列出。`log`、`spooler` 必须属于 root 或当前用户、不能被组或其他用户写、不是符号链接。原因：编译以 sudo 写这些路径，`verify` 和 `run-case.sh` 会执行或 source 其中的脚本。验收要求每个库到 `/` 的路径都只有 root 能改，PREFIX 不符合时编完也过不了验收。
 - `status` 在头节点上也能看 sbatch 在计算节点上的编译：PID 文件记录"主机名 PID 作业号"，不同主机时按 `squeue` 的作业状态显示；无法确认时显示 `on <主机> (cannot confirm from here)`，这时 `start`/`run` 不会再启动一次编译（节点已经不在时删掉 `${PREFIX}/log/wrf-stack-build.pid`）。
 - 编译目录默认在节点本地 `/var/tmp/wrf-stack-build-<用户>`（`HPC_BUILD_WORKDIR`，权限 0700；已存在时必须属于当前用户且不是符号链接），只有安装目录在 FSx 上；在 FSx 上编译慢约 3 倍。
 - `${PREFIX}/log` 和 `${PREFIX}/spooler` 属于编译栈的用户（权限 0755），验收也用这个用户跑。
