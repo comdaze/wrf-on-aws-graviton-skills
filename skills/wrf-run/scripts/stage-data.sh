@@ -129,7 +129,10 @@ case "${CMD}" in
             echo "${stamp}" > "${dest}/.staged-from"
             echo "unpacked     ${dest}"
         done
-        chmod -R a+rX "${WRF_DATA}"
+        # readable by every user, writable only by the owner: run-case.sh refuses data that
+        # other users can change (an administrator who stages for everybody then runs
+        # sudo chown -R root:root on WRF_DATA)
+        chmod -R a+rX,go-w "${WRF_DATA}"
         ;;
     *) sed -n '2,15p' "$0"; exit 2 ;;
 esac

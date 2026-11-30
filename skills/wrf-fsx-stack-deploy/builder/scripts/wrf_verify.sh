@@ -397,10 +397,15 @@ for exe in "${programs[@]}"; do
     writable=$(awk '/=> \// {print $3} $1 ~ /^\// {print $1}' <<< "${out}" | sort -u | while read -r lib; do
         root_only_path "${lib}" || echo "${lib}"
     done | tr '\n' ' ')
-    if [[ -n "${bad}${forbidden}${unattributed}${writable}" ]]; then
-        fail "${name}: libraries outside PREFIX and the OS image: ${bad} ${forbidden}${unattributed:+ not resolved to an absolute path: ${unattributed}}${writable:+ writable by non-root users: ${writable}}"
-    else
-        pass "${name}: all libraries from PREFIX, the OS image or /opt/amazon/efa"
+    # two different problems, two different messages: where a library comes from, and who can replace it
+    if [[ -n "${bad}${forbidden}${unattributed}" ]]; then
+        fail "${name}: libraries outside PREFIX and the OS image: $(echo ${bad} ${forbidden})${unattributed:+ not resolved to an absolute path: ${unattributed}}"
+    fi
+    if [[ -n "${writable}" ]]; then
+        fail "${name}: library paths that non-root users can change (the file or a directory above it is not root's, or is group/world writable): ${writable}; fix with sudo chown root:root and chmod go-w on those directories (see the PREFIX ownership notes in references/troubleshooting.md), then rerun only the verification"
+    fi
+    if [[ -z "${bad}${forbidden}${unattributed}${writable}" ]]; then
+        pass "${name}: all libraries from PREFIX, the OS image or /opt/amazon/efa, in root-owned paths"
     fi
     while read -r lib; do
         case "${lib}" in /lib64/*|/usr/lib64/*|/lib/*|/usr/lib/*) system_libs["${lib}"]=1 ;; esac
@@ -430,8 +435,26 @@ if [[ ${#system_libs[@]} -gt 0 ]] && command -v rpm >/dev/null 2>&1; then
 fi
 
 echo "=== FUNCTIONAL CASES ==="
+# The smoke case is copied and run as this user: it must be a directory only root or this user
+# can change. Every directory from it up to / belongs to root or this user and is not writable by
+# others unless it has the sticky bit; nothing in it is group/world writable or another user's.
+safe_case_dir() {
+    local d uid mode
+    [[ -d "$1" && ! -L "$1" ]] || return 1
+    d=$(cd "$1" && pwd -P) || return 1
+    while :; do
+        read -r uid mode < <(stat -c '%u %A' -- "${d}" 2>/dev/null) || return 1
+        [[ "${uid}" == 0 || "${uid}" == "$(id -u)" ]] || return 1
+        [[ ( "${mode:0:1}" == d && "${mode:9:1}" == t ) || ( "${mode:5:1}" != w && "${mode:8:1}" != w ) ]] || return 1
+        [[ "${d}" == / ]] && break
+        d=$(dirname -- "${d}")
+    done
+    [[ -z "$(find "$1/" ! -type l \( -perm -g+w -o -perm -o+w -o \( ! -user 0 ! -user "$(id -u)" \) \) -print -quit 2>/dev/null)" ]]
+}
 if [[ -n "${SMOKE_DIR}" ]]; then
-    if [[ ! -f "${SMOKE_DIR}/namelist.input" ]] || ! compgen -G "${SMOKE_DIR}/met_em.d01.*" >/dev/null; then
+    if ! safe_case_dir "${SMOKE_DIR}"; then
+        fail "smoke: ${SMOKE_DIR} (or a directory above it) can be changed by other users, or holds group/world-writable files or files of other users; use a case directory of your own"
+    elif [[ ! -f "${SMOKE_DIR}/namelist.input" ]] || ! compgen -G "${SMOKE_DIR}/met_em.d01.*" >/dev/null; then
         nv "smoke: ${SMOKE_DIR} needs namelist.input and met_em.d01.*"
     else
         work=$(mktemp -d "${VERIFY_DIR}/smoke.XXXXXX")

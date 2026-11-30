@@ -9,7 +9,9 @@
 # Inside a Slurm job it uses the job's tasks (mpirun picks them up); outside Slurm set NP.
 # Environment:
 #   PREFIX     stack prefix (default /fsx); the stack is loaded with ${PREFIX}/scripts/env.sh 0 0
-#   WRF_DATA   staged data (default /fsx/wrf-data), see stage-data.sh
+#   WRF_DATA   staged data (default /fsx/wrf-data), see stage-data.sh. Each case directory must
+#              carry the .staged-from marker of stage-data.sh and belong to root or this user,
+#              with no group/world-writable files and no writable (non-sticky) directory above it
 #   NP         MPI ranks for wrf.exe outside Slurm (default: number of cores)
 #   WPS_NP     MPI ranks for geogrid/metgrid (default 2); REAL_NP for real.exe (default 4)
 #   WRF_VERSION / WPS_VERSION   default: newest installed
@@ -39,6 +41,24 @@ safe_dir_chain() {
         [[ "${d}" == / ]] && return 0
         d=$(dirname -- "${d}")
     done
+}
+
+# Shared input data is read by this user's jobs; it must be data that only root or this user can
+# change. $1 is a directory unpacked by stage-data.sh from archive $2: it has the .staged-from
+# marker stage-data.sh writes, it and every directory above it pass safe_dir_chain, and nothing
+# in it is group/world writable or belongs to another user. Prints the physical path.
+checked_data_dir() {
+    local dir=$1 archive=$2 real
+    [[ -d "${dir}" && ! -L "${dir}" ]] || { log "ERROR: ${dir} is missing or a symlink; run stage-data.sh stage" >&2; return 1; }
+    real=$(cd "${dir}" && pwd -P) || return 1
+    [[ -f "${real}/.staged-from" && ! -L "${real}/.staged-from" ]] &&
+        grep -qxE "[0-9a-f]{64}  ${archive//./\\.}" "${real}/.staged-from" ||
+        { log "ERROR: ${dir} has no .staged-from marker for ${archive}; stage it with stage-data.sh stage" >&2; return 1; }
+    safe_dir_chain "${real}" ||
+        { log "ERROR: ${dir} or a directory above it can be changed by other users; stage the data yourself, or have an administrator stage it and chown -R root:root it" >&2; return 1; }
+    [[ -z "$(find "${real}/" ! -type l \( -perm -g+w -o -perm -o+w -o \( ! -user 0 ! -user "$(id -u)" \) \) -print -quit 2>/dev/null)" ]] ||
+        { log "ERROR: ${dir} holds group/world-writable files or files of other users; stage the data yourself, or have an administrator stage it and chown -R root:root it" >&2; return 1; }
+    echo "${real}"
 }
 
 set +eu
@@ -97,8 +117,10 @@ mean_step() {   # mean of "Timing for main" without the first step
 }
 
 run_matthew() {
-    local data=${WRF_DATA}/matthew geog=${WRF_DATA}/WPS_GEOG_LOW_RES
-    [[ -n "$(ls "${data}"/fnl_*.grib2 2>/dev/null)" && -d "${geog}" ]] || die "Matthew data missing under ${WRF_DATA}; run stage-data.sh"
+    local data geog
+    data=$(checked_data_dir "${WRF_DATA}/matthew" matthew_1deg.tar.gz) || die "Matthew data under ${WRF_DATA} cannot be used"
+    geog=$(checked_data_dir "${WRF_DATA}/WPS_GEOG_LOW_RES" geog_low_res_mandatory.tar.gz) || die "WPS static data under ${WRF_DATA} cannot be used"
+    [[ -n "$(ls "${data}"/fnl_*.grib2 2>/dev/null)" ]] || die "Matthew data missing under ${WRF_DATA}; run stage-data.sh"
     [[ -x "${WPS_DIR}/geogrid.exe" ]] || die "no WPS under ${WPS_DIR}"
     mkdir -p wps run
     (
@@ -152,7 +174,8 @@ EOF
 }
 
 run_conus12km() {
-    local src=${WRF_DATA}/v4.4_bench_conus12km
+    local src
+    src=$(checked_data_dir "${WRF_DATA}/v4.4_bench_conus12km" v4.4_bench_conus12km.tar.gz) || die "CONUS 12 km data under ${WRF_DATA} cannot be used"
     [[ -f "${src}/wrfinput_d01" ]] || die "CONUS 12 km data missing under ${WRF_DATA}; run stage-data.sh --with-conus12km"
     mkdir -p run
     cd run
