@@ -67,7 +67,7 @@ if ! findmnt -n -t lustre /fsx >/dev/null 2>&1 && [[ -n "${FSX_DNS}" ]]; then
     rpm -q lustre-client >/dev/null 2>&1 || dnf install -y lustre-client
     mkdir -p /fsx
     if ! grep -qE '^[^#]\S+[[:space:]]+/fsx[[:space:]]+lustre[[:space:]]' /etc/fstab; then
-        echo "${FSX_DNS}@tcp:/${FSX_MOUNTNAME} /fsx lustre _netdev,noatime,flock 0 0" >> /etc/fstab
+        echo "${FSX_DNS}@tcp:/${FSX_MOUNTNAME} /fsx lustre _netdev,noatime,flock,nosuid,nodev 0 0" >> /etc/fstab
         log "added /fsx to /etc/fstab"
     fi
     mount /fsx

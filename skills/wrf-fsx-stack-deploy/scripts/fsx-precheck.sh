@@ -141,6 +141,7 @@ if client_id:
                 miss.append("fsx-out-to-client:%s" % ("988" if port == 988 else "1018-1023"))
         out.append("client_missing=" + (",".join(miss) or "none"))
         extra = [r.get("CidrIp") for perm in c.get("IpPermissions", []) for r in perm.get("IpRanges", [])]
+        extra += [r.get("CidrIpv6") for perm in c.get("IpPermissions", []) for r in perm.get("Ipv6Ranges", [])]
         extra += [pl.get("PrefixListId") for perm in c.get("IpPermissions", []) for pl in perm.get("PrefixListIds", [])]
         out.append("client_cidr_sources=" + (",".join(sorted(set(extra))) or "none"))
 print(" ".join(out))
@@ -155,13 +156,23 @@ data = json.load(sys.stdin)
 # they could not be read
 pl = json.loads(os.environ.get("PL_JSON") or "{}")
 node = ipaddress.ip_network(cidr) if cidr else None
-covered, via_sg, wide = set(), False, set()
+covered, via_sg, wide, cidr_src = set(), False, set(), set()
 lustre = set([988] + list(range(1018, 1024)))
 for sg in data["SecurityGroups"]:
     for perm in sg.get("IpPermissions", []):
         proto = perm.get("IpProtocol")
         lo, hi = (0, 65535) if proto in ("-1", None) else (perm.get("FromPort", 0), perm.get("ToPort", 65535))
         hits_lustre = proto in ("tcp", "6", "-1") and any(lo <= p <= hi for p in lustre)
+        # the sources of FSx rules are security group IDs only (references/fsx.md): an address
+        # range or a prefix list on the Lustre ports, or on every port, admits hosts outside the
+        # client group, even when the range is private
+        if hits_lustre or proto == "-1":
+            for r in perm.get("IpRanges", []):
+                cidr_src.add("%s:%s" % (sg.get("GroupId"), r.get("CidrIp")))
+            for r in perm.get("Ipv6Ranges", []):
+                cidr_src.add("%s:%s" % (sg.get("GroupId"), r.get("CidrIpv6")))
+            for r in perm.get("PrefixListIds", []):
+                cidr_src.add("%s:%s" % (sg.get("GroupId"), r.get("PrefixListId")))
         # sources broader than a private network (0.0.0.0/0, ::/0, public ranges) on the Lustre
         # ports, or on every port, expose the file system beyond the VPC
         for r in perm.get("IpRanges", []) + perm.get("Ipv6Ranges", []):
@@ -200,6 +211,7 @@ for name, ports in need.items():
     miss = [p for p in ports if p not in covered]
     out.append("%s=%s" % (name, "OK" if not miss else "MISSING:" + ",".join(map(str, miss))))
 out.append("via_sg=%d" % via_sg)
+out.append("cidr_src=" + (",".join(sorted(cidr_src)) or "none"))
 out.append("wide=" + (",".join(sorted(wide)) or "none"))
 print(" ".join(out))
 PY
@@ -233,6 +245,12 @@ else
         [[ "${sg_result}" == *"988=OK"* ]] && pass "FSx security groups allow TCP 988 from the node subnet" || fail "FSx security groups do not allow TCP 988 (${sg_result})"
         [[ "${sg_result}" == *"1018-1023=OK"* ]] && pass "FSx security groups allow TCP 1018-1023 from the node subnet" || fail "FSx security groups do not allow TCP 1018-1023 (${sg_result})"
         [[ "${sg_result}" == *"via_sg=1"* ]] && info "some rules use a source security group; membership of the node was not resolved"
+        cidr_src=$(sed -E 's/.*cidr_src=([^ ]*).*/\1/' <<< "${sg_result}")
+        if [[ "${cidr_src}" == none ]]; then
+            pass "FSx security group rules for the Lustre ports (and all-traffic rules) only use security group IDs as sources"
+        else
+            fail "FSx security group rules for the Lustre ports or all traffic use address ranges or prefix lists as sources: ${cidr_src}; use the client security group ID instead (references/fsx.md)"
+        fi
         if [[ "${sg_result}" == *"wide=none"* ]]; then
             pass "no FSx security group rule opens the Lustre ports (or all traffic) beyond private networks"
         else
@@ -264,7 +282,7 @@ else
                 fail "security group rules missing for FSX_CLIENT_SG: ${missing} (references/fsx.md)"
             cidrs=$(sed -E 's/.*client_cidr_sources=([^ ]*).*/\1/' <<< "${cl}")
             [[ "${cidrs}" == none ]] && pass "FSX_CLIENT_SG accepts traffic only from security groups" ||
-                warn "FSX_CLIENT_SG also accepts traffic from ${cidrs}; every cluster node inherits that"
+                fail "FSX_CLIENT_SG accepts inbound traffic from address ranges or prefix lists (${cidrs}); every cluster node inherits that. Its inbound sources must be security group IDs only (put SSH and other access in a separate group, references/fsx.md)"
         fi
     fi
 fi

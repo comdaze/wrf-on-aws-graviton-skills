@@ -51,9 +51,11 @@ done
 
 ## 挂载
 ```bash
-sudo mount -t lustre -o noatime,flock "${FSX_DNS}@tcp:/${FSX_MOUNTNAME}" /fsx
+sudo mount -t lustre -o noatime,flock,nosuid,nodev "${FSX_DNS}@tcp:/${FSX_MOUNTNAME}" /fsx
 ```
-独立节点用 `sudo scripts/node-bootstrap.sh --fsx-dns <dns> --mountname <name>` 挂载并写入 fstab（`_netdev,noatime,flock`），否则重启后不会自动挂载。集群节点由 ParallelCluster 的 SharedStorage（`FsxLustreSettings.FileSystemId`）挂载，不要再写 fstab。
+独立节点用 `sudo scripts/node-bootstrap.sh --fsx-dns <dns> --mountname <name>` 挂载并写入 fstab（`_netdev,noatime,flock,nosuid,nodev`），否则重启后不会自动挂载。
+`nosuid,nodev`：栈里没有 setuid 程序和设备文件，共享文件系统上也不该有，这两个选项让其他用户放到 FSx 上的这类文件不起作用。
+集群节点由 ParallelCluster 的 SharedStorage（`FsxLustreSettings.FileSystemId`）挂载，挂载选项由 ParallelCluster 决定，不在本 skill 的控制范围内；不要再写 fstab。
 
 ## 分支一：新建
 1. 先告诉用户持续费用（容量 × 吞吐档位），等用户确认。

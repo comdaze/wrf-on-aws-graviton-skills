@@ -88,7 +88,7 @@ check_prefix_filesystem()
 		    echo "WARNING: /fsx is not a Lustre mount; building on local storage because HPC_ALLOW_LOCAL_PREFIX=1"
 		else
 		    echo "ERROR: PREFIX=${PREFIX} is under /fsx but /fsx is not mounted as FSx for Lustre."
-		    echo "       Mount FSx first: sudo mount -t lustre -o noatime,flock <fsx-dns>@tcp:/<mountname> /fsx"
+		    echo "       Mount FSx first: sudo mount -t lustre -o noatime,flock,nosuid,nodev <fsx-dns>@tcp:/<mountname> /fsx"
 		    echo "       or set HPC_ALLOW_LOCAL_PREFIX=1 to build on local storage anyway."
 		    exit 1
 		fi
