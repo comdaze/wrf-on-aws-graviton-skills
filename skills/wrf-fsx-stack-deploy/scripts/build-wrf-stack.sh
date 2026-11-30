@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the WRF stack (Arm compiler, Open MPI, HDF5/NetCDF/PnetCDF, WRF, WPS, WRFDA, OBSGRID)
-# onto FSx for Lustre with the bundled builder (../builder, the WRF part of aws-hpc-builder),
+# onto FSx for Lustre with the bundled builder (../builder/hpc_build.sh),
 # in the background, then run its acceptance check.
 #
 #   build-wrf-stack.sh start    check prerequisites and start the build in the background
@@ -93,12 +93,13 @@ preflight() {
     for f in modules/obsgrid.sh modules/sources.lock scripts/wrf_verify.sh scripts/wrf_common.sh; do
         [[ -e "${HPC_BUILDER_DIR}/${f}" ]] || die "${HPC_BUILDER_DIR} lacks ${f}; it is not the builder this skill needs"
     done
-    # record what is built: the builder's source commit and, in a git checkout, the project commit
-    BUILDER_COMMIT="builder=$(awk '$1 == "commit:" {print substr($2, 1, 12)}' "${HPC_BUILDER_DIR}/SOURCE" 2>/dev/null)"
+    # record what is built: the project commit in a git checkout, else the skill version
     if git -C "${HPC_BUILDER_DIR}" rev-parse HEAD >/dev/null 2>&1; then
         [[ -z "$(git -C "${HPC_BUILDER_DIR}" status --porcelain -- .)" ]] ||
-            die "${HPC_BUILDER_DIR} has local changes; change aws-hpc-builder and run tools/sync-builder.sh instead"
-        BUILDER_COMMIT="${BUILDER_COMMIT} project=$(git -C "${HPC_BUILDER_DIR}" rev-parse --short=12 HEAD)"
+            die "${HPC_BUILDER_DIR} has uncommitted changes; commit them first so the build can be traced"
+        BUILDER_COMMIT="project=$(git -C "${HPC_BUILDER_DIR}" rev-parse --short=12 HEAD)"
+    else
+        BUILDER_COMMIT="skill-version=$(awk -F'"' '/^  version:/ {print $2; exit}' "${HPC_BUILDER_DIR}/../SKILL.md" 2>/dev/null)"
     fi
     if [[ -n "${HPC_SRC_S3:-}" ]]; then
         [[ -n "${AWS_REGION:-}" ]] || die "HPC_SRC_S3 needs AWS_REGION"

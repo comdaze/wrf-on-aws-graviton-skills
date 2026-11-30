@@ -3,10 +3,9 @@ name: wrf-fsx-stack-deploy
 description: >-
   Build and verify a shared WRF 4.6 stack (Arm compiler, Open MPI with EFA, HDF5, NetCDF,
   WRF, WPS, WRFDA, OBSGRID) on Amazon FSx for Lustre for AWS ParallelCluster clusters of
-  AWS Graviton4 (c8g) nodes running Amazon Linux 2023, with the bundled build engine (the
-  WRF part of aws-hpc-builder), including AWS China regions. Every node only mounts FSx at /fsx and sources /fsx/scripts/env.sh.
-  Use for WRF compilation or deployment on Graviton, WRF on FSx, aws-hpc-builder,
-  hpc_build.sh, 存算分离, WRF 编译, WRF 部署, or acceptance checks of a WRF stack on a node.
+  AWS Graviton4 (c8g) nodes running Amazon Linux 2023, with the bundled build engine
+  (hpc_build.sh), including AWS China regions. Every node only mounts FSx at /fsx and sources /fsx/scripts/env.sh.
+  Use for WRF compilation or deployment on Graviton, WRF on FSx, hpc_build.sh, 存算分离, WRF 编译, WRF 部署, or acceptance checks of a WRF stack on a node.
   Not for x86, Amazon Linux 2, or stacks on local disks.
 license: MIT-0
 compatibility: >-
@@ -14,7 +13,7 @@ compatibility: >-
   FSx for Lustre 2.15 file system, and a Graviton4 node with the ParallelCluster AL2023
   arm64 AMI where a sudo-capable regular user (ec2-user) runs the build.
 metadata:
-  version: "2.1.0"
+  version: "2.2.0"
   default-wrf-version: "4.6.0"
 ---
 
@@ -22,7 +21,7 @@ metadata:
 
 ## 范围
 - 只针对：Graviton4（c8g）、ParallelCluster 官方 AL2023 arm64 AMI、FSx for Lustre 2.15 挂在 `/fsx`。
-- 编译引擎随 skill 提供，在 `builder/`（aws-hpc-builder 中 WRF 栈用到的部分），不需要另外下载 aws-hpc-builder。来源 commit 和更新方法见 `builder/README.md`。
+- 编译引擎随 skill 提供，在 `builder/`（`hpc_build.sh`），说明和修改方法见 `builder/README.md`。
 - 编译器、MPI、依赖库和程序全部装在 `/fsx/aarch64/` 下，节点本地不装任何东西。
 - 集群本身由 `wrf-pcluster-deploy` skill 负责；跑算例由 `wrf-run` skill 负责。
 
@@ -91,7 +90,7 @@ scripts/build-wrf-stack.sh status     # 阶段、最近日志
 
 ## 交付和汇报
 - 用户使用方式：`source /fsx/scripts/env.sh 0 0`，WRF 在 `/fsx/aarch64/armgcc/openmpi/WRF-4.6.0`，WPS 在其下 `WPS-4.6.0`，WRFDA 在 `/fsx/aarch64/armgcc/openmpi/WRFDA-4.6.0`。
-- 汇报：builder 来源 commit（`builder/SOURCE`，编译日志第一行也有）、编译选项（`HPC_CPU_TARGET`、`HPC_OPT_PROFILE`）、验收报告路径和 PASS/FAIL、仍在计费的资源。
+- 汇报：项目 commit（编译日志第一行）、编译选项（`HPC_CPU_TARGET`、`HPC_OPT_PROFILE`）、验收报告路径和 PASS/FAIL、仍在计费的资源。
 
 ## 参考文件
 - `references/sizing.md`：机型、EFA、FSx、编译选项

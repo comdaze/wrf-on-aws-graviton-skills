@@ -15,8 +15,8 @@
 # then build with:  HPC_SRC_S3=s3://my-bucket/hpc-src sudo -E ./hpc_build.sh ...
 #
 #   --with-compiler  also fetch the Arm Compiler for Linux package (about 2 GB)
-#   --upload         copy each verified file to S3_URI with its sha256 as object metadata; objects
-#                    that already carry the pinned sha256 are skipped.
+#   --upload         copy each verified file to S3_URI (every time: nothing on the S3 side proves
+#                    that an existing object still has the pinned content).
 #                    Build nodes then need only s3:GetObject on the prefix (hpc_build.sh copies
 #                    the files listed in modules/sources.lock one by one).
 # Works on Linux and macOS (bash 3.2+, curl, sha256sum or shasum; aws CLI only for --upload).
@@ -72,14 +72,9 @@ fetch_one() {
         echo "OK           ${name}"
     fi
     if [[ "${UPLOAD}" == 1 ]]; then
-        # the object carries the sha256 it was uploaded with; skip only when that is the pinned one
-        local uri="${S3_URI%/}/${name}" bucket key remote_sha
-        bucket=${uri#s3://}; key=${bucket#*/}; bucket=${bucket%%/*}
-        remote_sha=$(aws ${aws_region_args[@]+"${aws_region_args[@]}"} s3api head-object --bucket "${bucket}" --key "${key}" \
-            --query 'Metadata.sha256' --output text 2>/dev/null || true)
-        if [[ "${remote_sha}" == "${expected}" ]]; then
-            echo "S3 SKIP      ${name} (same sha256 already at ${S3_URI%/}/)"
-        elif aws ${aws_region_args[@]+"${aws_region_args[@]}"} s3 cp --only-show-errors --metadata "sha256=${expected}" "${dest}" "${uri}"; then
+        # always upload the verified local copy; builds check the sha256 again after download
+        local uri="${S3_URI%/}/${name}"
+        if aws ${aws_region_args[@]+"${aws_region_args[@]}"} s3 cp --only-show-errors "${dest}" "${uri}"; then
             echo "S3 OK        ${name}"
         else
             echo "FAIL         ${name}: upload to ${S3_URI%/}/ failed"; failures=$((failures + 1))

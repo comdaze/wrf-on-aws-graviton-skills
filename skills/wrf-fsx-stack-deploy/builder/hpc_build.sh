@@ -121,6 +121,22 @@ check_src_cache()
 	echo "ERROR: HPC_SRC_CACHE=${HPC_SRC_CACHE} must belong to root or $(id -un) and not be group/world writable" | tee -a ${HPC_BUILD_LOG}
 	return 1
     fi
+    # and nobody else may be able to rename it or a directory above it: every parent belongs to
+    # root or the build user and is not group/world writable, unless it has the sticky bit
+    local d
+    d=$(dirname "$(readlink -f "${HPC_SRC_CACHE}")")
+    while :
+    do
+	read -r owner mode < <(stat -c '%u %A' "${d}" 2>/dev/null) || { echo "ERROR: cannot check ${d}" | tee -a ${HPC_BUILD_LOG}; return 1; }
+	if { [ "${owner}" != 0 ] && [ "${owner}" != "$(id -u)" ]; } || \
+	   { [ "${mode:9:1}" != t ] && { [ "${mode:5:1}" == w ] || [ "${mode:8:1}" == w ]; }; }
+	then
+	    echo "ERROR: ${d} (above HPC_SRC_CACHE) can be changed by other users; use a cache under a directory of root or $(id -un)" | tee -a ${HPC_BUILD_LOG}
+	    return 1
+	fi
+	[ "${d}" == / ] && break
+	d=$(dirname "${d}")
+    done
 }
 
 seed_source_cache()

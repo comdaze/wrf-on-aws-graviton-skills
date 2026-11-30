@@ -351,8 +351,8 @@ fi
 echo "=== SHARED LIBRARIES ==="
 declare -A root_only_checked=()
 # 0 when the path, its target and all their parent directories belong to root and are not
-# group/world writable; a world-writable directory with the sticky bit is accepted, since nobody
-# but root can rename or replace root's entries in it
+# group/world writable; a world-writable directory (not file) with the sticky bit is accepted,
+# since nobody but root can rename or replace root's entries in it
 root_only_path() {
     local p d uid mode target
     target=$(readlink -f -- "$1") || return 1
@@ -362,7 +362,8 @@ root_only_path() {
             if [[ -z "${root_only_checked[${d}]+x}" ]]; then
                 read -r uid mode < <(stat -c '%u %A' -- "${d}" 2>/dev/null) || return 1
                 # a symlink's own mode is always lrwxrwxrwx; only its owner matters
-                if [[ "${uid}" != 0 ]] || { [[ "${mode:0:1}" != l && "${mode:9:1}" != t ]] && [[ "${mode:5:1}" == w || "${mode:8:1}" == w ]]; }; then
+                if [[ "${uid}" != 0 ]] || { [[ "${mode:0:1}" != l ]] && ! [[ "${mode:0:1}" == d && "${mode:9:1}" == t ]] &&
+                                             [[ "${mode:5:1}" == w || "${mode:8:1}" == w ]]; }; then
                     return 1
                 fi
                 root_only_checked[${d}]=1

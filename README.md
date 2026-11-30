@@ -23,22 +23,12 @@ Not covered: x86, Amazon Linux 2, installs on local disks, and schedulers other 
 | `skills/wrf-run/` | Stages public data, runs Hurricane Matthew and CONUS 12 km through Slurm, measures speed and scaling, compares accuracy | Through Slurm: Matthew on `small`; CONUS 12 km 0.499 s/step on 1 `small` node, 0.39–0.43 s/step on 1 `large` node, 0.20–0.26 s/step on 2 `large` nodes |
 | `iam/` | Least-privilege role for an InfraForge deployment host: policy and scripts that create and attach it | `plan` tested in a test account; `create`/`attach` not run yet |
 | `benchmarks/` | Accuracy and speed comparisons with Hurricane Matthew and NCAR CONUS 12 km, and the tools | Two rounds done |
-| `docs/hpc-builder.md` | How the bundled build engine relates to aws-hpc-builder, and the changes proposed upstream | — |
-| `tools/sync-builder.sh` | Refreshes `builder/` from an aws-hpc-builder checkout | — |
-
 The skills are used in this order: deploy the cluster → build the software stack on the cluster → run cases.
 Without a cluster, a standalone build instance can build the stack onto FSx first.
 
 The skills follow the Agent Skills format (`SKILL.md` plus `scripts/` and `references/`) and work with Kiro,
 Claude Code and Codex; see `skills/wrf-fsx-stack-deploy/references/install.md`. The skill instructions and
 references are written in Chinese.
-
-## Dependencies
-
-The project runs on its own; it does not need a separate aws-hpc-builder checkout. The build engine is the part
-of aws-hpc-builder (`hpc_build.sh`) that the WRF stack uses, kept byte for byte in
-`skills/wrf-fsx-stack-deploy/builder/`. Its source commit is in `builder/SOURCE`; the relationship with upstream
-is described in `docs/hpc-builder.md`.
 
 ## Security defaults
 
@@ -53,5 +43,9 @@ is described in `docs/hpc-builder.md`.
 
 ## License
 
-MIT-0, see [LICENSE](LICENSE). `skills/wrf-fsx-stack-deploy/builder/` keeps the license of aws-hpc-builder
-(also MIT-0) in `builder/LICENSE`.
+MIT-0, see [LICENSE](LICENSE).
+
+## Acknowledgements
+
+The build engine in `skills/wrf-fsx-stack-deploy/builder/` is derived from
+[aws-hpc-builder](https://github.com/aws-samples/aws-hpc-builder) (MIT-0, license kept in `builder/LICENSE`).

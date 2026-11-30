@@ -1,4 +1,2 @@
-based on: https://github.com/aws-samples/aws-hpc-builder
-ref: pr/4-security-hardening
-commit: 4d5023c7615f52050aeb2e04519ee44697e87388
-files: 36
+derived from: https://github.com/aws-samples/aws-hpc-builder (main e54b033e9584072395321d013d6ebe44792442a4, MIT-0)
+imported: 2026-11-30, the files the WRF stack uses; maintained in this project since then

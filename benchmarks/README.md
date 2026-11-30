@@ -8,11 +8,11 @@
 | 构建 | 编译器 | WRF 选项 | 并行方式 |
 |--|--|--|--|
 | A | Arm GNU 13.2（ACfL 24.04） | `-O2 -ftree-vectorize -funroll-loops`（WRF 默认） | dmpar |
-| B | Arm GNU 13.2 | `-Ofast -mcpu=neoverse-v2` + ArmPL（aws-hpc-builder 原有补丁） | dm+sm |
+| B | Arm GNU 13.2 | `-Ofast -mcpu=neoverse-v2` + ArmPL（builder 原有补丁） | dm+sm |
 | C | 系统 GCC 11.5 | WRF 默认 `-O2` | dmpar |
 | D | Arm GNU 13.2 | `-O3 -mcpu=neoverse-v2 -funroll-loops` | dmpar |
-| I | aws-hpc-builder `HPC_OPT_PROFILE=ieee`（与 D 相同选项） | | dmpar |
-| F | aws-hpc-builder `HPC_OPT_PROFILE=fast` 加 `-fno-stack-arrays`（测后已去掉该选项） | | dm+sm |
+| I | builder `HPC_OPT_PROFILE=ieee`（与 D 相同选项） | | dmpar |
+| F | builder `HPC_OPT_PROFILE=fast` 加 `-fno-stack-arrays`（测后已去掉该选项） | | dm+sm |
 
 ## NCAR CONUS 12 km（v4.4 基准，12 小时、600 步、64 个 MPI 进程）
 

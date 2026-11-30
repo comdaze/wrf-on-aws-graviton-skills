@@ -1,13 +1,14 @@
 # 内置编译引擎
 
-这里是 [aws-hpc-builder](https://github.com/aws-samples/aws-hpc-builder)（`hpc_build.sh`）中 WRF 栈用到的部分，
-本 skill 直接用它编译，不需要另外下载 aws-hpc-builder。来源 commit 见 `SOURCE`，许可证见 `LICENSE`。
+`hpc_build.sh` 及其模块、补丁和脚本：本 skill 用它把 WRF 栈编到 FSx 上（通常经由 `../scripts/build-wrf-stack.sh`）。
+它最初取自 [aws-hpc-builder](https://github.com/aws-samples/aws-hpc-builder) 中 WRF 栈用到的部分（见 `SOURCE`，
+许可证见 `LICENSE`），之后在本项目里直接维护。
 
 ## 包含的内容
 
 | 部分 | 内容 |
 |--|--|
-| `hpc_build.sh` | 编译入口，与来源逐字节相同 |
+| `hpc_build.sh` | 编译入口 |
 | `modules/` | compiler（Arm Compiler for Linux 24.04）、openmpi、zlib、hdf5、pnetcdf、netcdf-c、netcdf-fortran、jasper、wrf、wps、wrfda、obsgrid；`sources.lock` 是所有源码包的 SHA256 |
 | `modules/modules.dep` | 只保留上述模块的 `armgcc-openmpi` 和 `gcc-openmpi` 依赖行 |
 | `patch/` | aarch64 + Arm GNU / GNU + Open MPI 的 WRF、WPS 补丁，以及与编译器无关的补丁 |
@@ -26,11 +27,7 @@
 - `${PREFIX}/log`、`${PREFIX}/spooler` 属于编译用户，权限 0755。
 - 不做系统升级（`HPC_SYSTEM_UPDATE=1` 才做）。
 
-## 更新
-不要直接改这里的文件。改动先在 aws-hpc-builder 上做并测试，再运行：
+## 修改
 
-```bash
-tools/sync-builder.sh <aws-hpc-builder 检出目录> <git ref>
-```
-
-然后重新编译并验收（见 `../SKILL.md`），通过后再提交。
+直接在这里改。改完先提交，再用 `../scripts/build-wrf-stack.sh` 在新的 PREFIX 下重新编译并验收（见 `../SKILL.md`）；
+`build-wrf-stack.sh` 拒绝从有未提交改动的目录编译，编译日志第一行记录项目 commit。

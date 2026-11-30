@@ -35,7 +35,7 @@ safe_dir_chain() {
     while :; do
         read -r uid mode < <(stat -c '%u %A' -- "${d}" 2>/dev/null) || return 1
         [[ "${uid}" == 0 || "${uid}" == "$(id -u)" ]] || return 1
-        [[ "${mode:9:1}" == t || ( "${mode:5:1}" != w && "${mode:8:1}" != w ) ]] || return 1
+        [[ ( "${mode:0:1}" == d && "${mode:9:1}" == t ) || ( "${mode:5:1}" != w && "${mode:8:1}" != w ) ]] || return 1
         [[ "${d}" == / ]] && return 0
         d=$(dirname -- "${d}")
     done

@@ -23,19 +23,10 @@
 | `skills/wrf-run/` | 准备公开数据，用 Slurm 跑 Matthew 和 CONUS 12 km，测速度和扩展性，比较精度 | 经 Slurm 实测：Matthew（`small`）；CONUS 12 km 在 `small` 1 节点 0.499 s/步，`large` 1 节点 0.39–0.43 s/步、2 节点 0.20–0.26 s/步 |
 | `iam/` | InfraForge 部署机的最小权限角色：策略、生成和切换脚本 | `plan` 已在测试账号验证；`create`/`attach` 未实际运行 |
 | `benchmarks/` | Hurricane Matthew 和 NCAR CONUS 12 km 的精度、速度对比结果和工具 | 已完成两轮 |
-| `docs/hpc-builder.md` | 内置编译引擎与 aws-hpc-builder 的关系，以及提给上游的改动 | — |
-| `tools/sync-builder.sh` | 从 aws-hpc-builder 检出目录刷新 `builder/` | — |
-
 三个 skill 的顺序：集群部署 → 在集群上编译软件栈 → 跑算例。还没有集群时，可以先用独立编译机把栈编到 FSx 上。
 
 skill 采用 Agent Skills 格式（`SKILL.md` 加 `scripts/`、`references/`），可在 Kiro、Claude Code、Codex 中使用，
 安装方法见 `skills/wrf-fsx-stack-deploy/references/install.md`。
-
-## 依赖
-
-本项目独立运行，不需要另外下载 aws-hpc-builder。编译引擎是 aws-hpc-builder（`hpc_build.sh`）中 WRF 栈用到的
-部分，放在 `skills/wrf-fsx-stack-deploy/builder/`，与来源逐字节相同；来源 commit 见其中的 `SOURCE`，
-与上游的关系见 `docs/hpc-builder.md`。
 
 ## 安全相关的默认行为
 
@@ -48,5 +39,9 @@ skill 采用 Agent Skills 格式（`SKILL.md` 加 `scripts/`、`references/`）�
 
 ## 许可证
 
-MIT-0，见 [LICENSE](LICENSE)。`skills/wrf-fsx-stack-deploy/builder/` 保留 aws-hpc-builder 的许可证（同为 MIT-0），
-见 `builder/LICENSE`。
+MIT-0，见 [LICENSE](LICENSE)。
+
+## 致谢
+
+`skills/wrf-fsx-stack-deploy/builder/` 中的编译引擎源自
+[aws-hpc-builder](https://github.com/aws-samples/aws-hpc-builder)（MIT-0，许可证保留在 `builder/LICENSE`）。
