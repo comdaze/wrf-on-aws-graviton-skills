@@ -20,8 +20,8 @@
 |--|--|--|
 | `skills/wrf-fsx-stack-deploy/` | 把编译器、MPI、依赖库和 WRF/WPS/WRFDA/OBSGRID 编到 FSx 上并验收；编译引擎在其 `builder/` 下 | 在 c8g.16xlarge + FSx 和集群计算节点上实测 |
 | `skills/wrf-pcluster-deploy/` | 按业务类型选队列，生成 ParallelCluster 配置，干跑校验，建集群，集群和 EFA 验收 | 已在宁夏实际建集群，`small`（c8g.16xlarge）和 `large`（c8g.24xlarge + EFA）队列验收全部通过 |
-| `skills/wrf-run/` | 准备公开数据，用 Slurm 跑 Matthew 和 CONUS 12 km，测速度和扩展性，比较精度 | 经 Slurm 实测：Matthew（`small`）；CONUS 12 km 在 `small` 1 节点 0.499 s/步，`large` 1 节点 0.39–0.43 s/步、2 节点 0.20–0.26 s/步 |
-| `benchmarks/` | Hurricane Matthew 和 NCAR CONUS 12 km 的精度、速度对比结果和工具 | 已完成两轮 |
+| `skills/wrf-run/` | 准备公开数据，用 Slurm 跑 Matthew 和 CONUS 12 km，测速度和扩展性，比较精度 | 经 Slurm 实测：Matthew（`small`）；CONUS 12 km（3 次中位数）在 `small` 1 节点 0.488 s/步，`large` 1 节点 0.387 s/步、2 节点 0.201 s/步 |
+| `docs/benchmarks.md` | 实测结果：编译选项的速度和精度对比、多节点扩展 | — |
 三个 skill 的顺序：集群部署 → 在集群上编译软件栈 → 跑算例。还没有集群时，可以先用独立编译机把栈编到 FSx 上。
 
 skill 采用 Agent Skills 格式（`SKILL.md` 加 `scripts/`、`references/`），可在 Kiro、Claude Code、Codex 中使用，

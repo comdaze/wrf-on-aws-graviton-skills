@@ -20,8 +20,8 @@ Not covered: x86, Amazon Linux 2, installs on local disks, and schedulers other 
 |--|--|--|
 | `skills/wrf-fsx-stack-deploy/` | Builds the compiler, MPI, libraries and WRF/WPS/WRFDA/OBSGRID onto FSx and runs the acceptance check; the build engine is in its `builder/` | On c8g.16xlarge with FSx and on cluster compute nodes |
 | `skills/wrf-pcluster-deploy/` | Picks queues from the workload, writes the ParallelCluster configuration, dry-runs it, creates the cluster, runs cluster and EFA acceptance | Real cluster in cn-northwest-1: acceptance passed on `small` (c8g.16xlarge) and `large` (c8g.24xlarge with EFA) |
-| `skills/wrf-run/` | Stages public data, runs Hurricane Matthew and CONUS 12 km through Slurm, measures speed and scaling, compares accuracy | Through Slurm: Matthew on `small`; CONUS 12 km 0.499 s/step on 1 `small` node, 0.39–0.43 s/step on 1 `large` node, 0.20–0.26 s/step on 2 `large` nodes |
-| `benchmarks/` | Accuracy and speed comparisons with Hurricane Matthew and NCAR CONUS 12 km, and the tools | Two rounds done |
+| `skills/wrf-run/` | Stages public data, runs Hurricane Matthew and CONUS 12 km through Slurm, measures speed and scaling, compares accuracy | Through Slurm: Matthew on `small`; CONUS 12 km (median of 3) 0.488 s/step on 1 `small` node, 0.387 s/step on 1 `large` node, 0.201 s/step on 2 `large` nodes |
+| `docs/benchmarks.md` | Measured results: compiler options (speed and accuracy) and multi-node scaling | — |
 The skills are used in this order: deploy the cluster → build the software stack on the cluster → run cases.
 Without a cluster, a standalone build instance can build the stack onto FSx first.
 

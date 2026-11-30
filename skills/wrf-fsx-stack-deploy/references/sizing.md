@@ -35,7 +35,7 @@
 | `ieee`（默认） | dmpar，`-O3 -mcpu=neoverse-v2 -funroll-loops` | +5.4% | IEEE 浮点，普通栈限制即可 |
 | `fast` | dm+sm，`-Ofast` + ArmPL | +9.1% | 不符合 IEEE；作业必须 `ulimit -s unlimited`，节点用 `node-bootstrap.sh --stack-unlimited` |
 
-两种配置与 `-O2` 构建的 12 小时结果差异，和换一个 GCC 版本相当（T2 的 RMSE 约为其标准差的 0.5%）。详见本仓库 `benchmarks/`。
+两种配置与 `-O2` 构建的 12 小时结果差异，和换一个 GCC 版本相当（T2 的 RMSE 约为其标准差的 0.5%）。详见本仓库 `docs/benchmarks.md`。
 
 ## 中国区
 - cn-north-1 和 cn-northwest-1 属于 `aws-cn` 分区，ARN 前缀 `arn:aws-cn:`，S3 端点 `*.amazonaws.com.cn`，EC2 信任主体 `ec2.amazonaws.com.cn`。

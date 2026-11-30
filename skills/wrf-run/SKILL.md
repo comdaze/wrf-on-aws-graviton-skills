@@ -14,7 +14,7 @@ compatibility: >-
   wrf-fsx-stack-deploy skill, plus S3 read access on the nodes for staged data in
   China regions.
 metadata:
-  version: "1.1.0"
+  version: "1.1.1"
 ---
 
 # WRF 运行和验证：ParallelCluster + Graviton4 + FSx for Lustre
@@ -52,7 +52,7 @@ sbatch -p <queue> --ntasks-per-node=<每节点核数> $WRF_RUN_SCRIPTS/matthew.s
 ```
 - 依次运行 geogrid（2 进程）、ungrib（串行）、metgrid（2 进程）、real（4 进程）、wrf（作业的全部进程），48 小时，1152 步。
 - 通过标准：WPS 三个程序都 `Successful completion`，9 个 met_em；real 和 wrf 都 `SUCCESS COMPLETE`；`result.txt` 有每步耗时。
-- 精度对照：`compare.f90` 比较两次运行的 wrfout（`gfortran $(nf-config --fflags) compare.f90 -o compare $(nf-config --flibs)`，`./compare A B wrf`）。参考结果：风暴中心 9 个时次与 `-O2` 构建一致，中心气压差 ≤ 1.1 hPa（本仓库 `benchmarks/`）。
+- 精度对照：`compare.f90` 比较两次运行的 wrfout（`gfortran $(nf-config --fflags) compare.f90 -o compare $(nf-config --flibs)`，`./compare A B wrf`）。参考结果：风暴中心 9 个时次与 `-O2` 构建一致，中心气压差 ≤ 1.1 hPa（本仓库 `docs/benchmarks.md/`）。
 
 ### 3. 性能和扩展性：CONUS 12 km
 ```bash
@@ -60,7 +60,7 @@ for n in 1 2 4; do sbatch -p <EFA 队列> -N $n --ntasks-per-node=<每节点核�
 ```
 - 每个结果看 `result.txt` 里的 `mean_step_s`（去掉第一步）。
 - 作业目录默认 `/fsx/wrf-runs/<用户>/<算例>-<作业号>`。管理员先建好共享的上级目录：`sudo install -d -m 1777 /fsx/wrf-runs`。`run-case.sh` 只在自己的目录里运行：进入后检查目录属于当前用户、没有经过符号链接、里面没有别人的文件，并且到根目录为止的每一级都不能被别人改（粘滞位目录除外），否则报错退出。
-- 参考（c8g.24xlarge，EFA，`ieee`）：1 节点 96 进程 0.387 s/步，2 节点 192 进程 0.260 s/步。
+- 参考（`ieee`，3 次中位数）：c8g.16xlarge 1 节点 64 进程 0.488 s/步；c8g.24xlarge 1 节点 96 进程 0.387 s/步，2 节点 192 进程（EFA）0.201 s/步。
 - 参考：c8g.16xlarge 单节点 64 进程，`ieee` 配置 0.498 s/步，`fast` 配置 0.481 s/步，WRF 默认 `-O2` 0.525 s/步。
 - 多节点只在 EFA 队列上测；c8g.16xlarge 队列没有 EFA，多节点走 TCP，扩展性差，结果不代表 EFA 性能。
 - 汇报扩展效率：`单节点耗时 / (N × N 节点耗时)`。
@@ -79,4 +79,4 @@ for n in 1 2 4; do sbatch -p <EFA 队列> -N $n --ntasks-per-node=<每节点核�
 - `scripts/run-case.sh`：两个算例的运行逻辑，Slurm 内外都能用（Slurm 外用 `NP` 指定进程数）。
 - `scripts/make_namelist.py`：从 WRF 自带的 em_real 模板生成 Matthew 的 namelist.input。
 - `scripts/compare.f90`：比较两个 WRF/WPS NetCDF 文件（RMSE 和风暴路径）。
-- 本仓库 `benchmarks/`：两轮实测的完整结果。
+- 本仓库 `docs/benchmarks.md`：编译选项对比和多节点扩展的实测结果。
