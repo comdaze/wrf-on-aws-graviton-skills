@@ -6,13 +6,14 @@ Queues follow the workload the user chose:
   --queue small        c8g.16xlarge, no EFA (single-node jobs, many small independent runs)
   --queue large        c8g.48xlarge, EFA + placement group (multi-node, large domains)
   --queue large24      c8g.24xlarge, EFA + placement group
-  --queue NAME:TYPE[:efa][:max=N][:min=N]   any other c8g queue
+  --queue NAME:TYPE[:efa][:max=N][:min=N]   any other c8g queue, e.g. large:c8g.24xlarge:efa:max=2
 EFA is only accepted on instance types that support it (c8g.16xlarge does not).
 
 Example:
   make-cluster-config.py --region cn-northwest-1 --head-subnet subnet-pub --compute-subnet subnet-priv \\
     --fsx-id fs-0123 --fsx-client-sg sg-0123 --bootstrap-s3 s3://my-bucket/wrf/node-bootstrap.sh \\
-    --src-s3 s3://my-bucket/hpc-src --queue small:max=8 --queue large:max=4 > cluster.yaml
+    --src-s3 s3://my-bucket/hpc-src --skills-s3 s3://my-bucket/wrf/wrf-skills.tgz \\
+    --allowed-ssh-cidr 10.0.0.0/16 --queue small:max=8 --queue large:max=4 > cluster.yaml
 Then validate without creating anything:
   pcluster create-cluster --cluster-name wrf --cluster-configuration cluster.yaml --dryrun true --region <region>
 """
@@ -81,16 +82,22 @@ def check(value, pattern, what):
     return value
 
 
-def ssh_source(value):
-    """--allowed-ssh-cidr: an IPv4/IPv6 CIDR or a managed prefix list ID."""
+def ssh_source(value, allow_anywhere=False):
+    """--allowed-ssh-cidr: an IPv4/IPv6 CIDR or a managed prefix list ID. A /0 (0.0.0.0/0, ::/0)
+    is refused unless allow_anywhere (--allow-ssh-from-anywhere) is given."""
     if re.fullmatch(r"pl-[0-9a-f]{8,17}", value):
+        # a managed prefix list is the allow list the operator chose; its entries are not read here
         return value
     try:
         net = ipaddress.ip_network(value, strict=True)
     except ValueError:
         sys.exit(f"--allowed-ssh-cidr: not a CIDR (e.g. 10.0.0.0/16) or prefix list ID (pl-...): {value!r}")
     if net.prefixlen == 0:
-        print(f"WARNING: --allowed-ssh-cidr {value} opens SSH on the head node to the whole internet", file=sys.stderr)
+        if not allow_anywhere:
+            sys.exit(f"--allowed-ssh-cidr {value} would open SSH on the head node to the whole internet; give the "
+                     "VPC CIDR, an admin network or a prefix list, or add --allow-ssh-from-anywhere if that is intended")
+        print(f"WARNING: --allowed-ssh-cidr {value} opens SSH on the head node to the whole internet "
+              "(--allow-ssh-from-anywhere)", file=sys.stderr)
     return str(net)
 
 
@@ -146,17 +153,23 @@ def main():
     ap.add_argument("--fsx-client-sg", action="append", default=[],
                     help="dedicated FSx client security group (wrf-fsx-client-sg) that the FSx security group "
                     "accepts on 988 and 1018-1023; added to all nodes. Not the VPC default group: every node would "
-                    "inherit its rules. Check it first with FSX_CLIENT_SG=<sg> fsx-precheck.sh")
+                    "inherit its rules. Check it first with FSX_ID=<fs-id> SUBNET_ID=<subnet> AWS_REGION=<region> "
+                    "FSX_CLIENT_SG=<sg> fsx-precheck.sh")
     ap.add_argument("--bootstrap-s3", required=True, help="s3:// URI of node-bootstrap.sh")
     ap.add_argument("--src-s3", help="s3:// source cache prefix the build nodes read (HPC_SRC_S3)")
     ap.add_argument("--data-s3", help="s3:// prefix with staged WRF input data the nodes read (wrf-run skill)")
+    ap.add_argument("--skills-s3", help="s3:// URI of the skills archive made by package-skills.sh, e.g. "
+                    "s3://<bucket>/<prefix>/wrf-skills.tgz; the head node gets read-only access to this object only")
     ap.add_argument("--queue", action="append", required=True, help="small | large | large24 | NAME:TYPE[:efa][:max=N]")
     ap.add_argument("--head-type", default="c8g.2xlarge")
     ap.add_argument("--key-name", help="EC2 key pair; omit to use Session Manager only")
     ap.add_argument("--allowed-ssh-cidr", required=True,
-                    help="CIDR or prefix list (pl-...) allowed to reach SSH on the head node, e.g. the VPC "
-                    "CIDR or an admin network. Required: ParallelCluster opens port 22 to 0.0.0.0/0 otherwise, "
-                    "even without a key pair")
+                    help="CIDR or managed prefix list (pl-...) allowed to reach SSH on the head node, e.g. the VPC "
+                    "CIDR or an admin network; a prefix list is taken as the allow list the operator chose. "
+                    "Required: ParallelCluster opens port 22 to 0.0.0.0/0 otherwise, even without a key pair. "
+                    "0.0.0.0/0 and ::/0 are refused unless --allow-ssh-from-anywhere is given")
+    ap.add_argument("--allow-ssh-from-anywhere", action="store_true",
+                    help="accept a /0 --allowed-ssh-cidr (SSH open to the internet); a warning is still printed")
     ap.add_argument("--require-stack", action="store_true",
                     help="nodes fail to start when the WRF stack under --stack-prefix does not load (use once "
                     "the stack is built; by default a missing stack is only a warning, so the cluster can be "
@@ -179,7 +192,7 @@ def main():
         check(sg, r"sg-[0-9a-f]{8,17}", "--fsx-client-sg")
     check(a.key_name, r"[A-Za-z0-9._-]{1,255}", "--key-name")
     check(a.stack_prefix, r"/fsx(/[A-Za-z0-9._-]+)*", "--stack-prefix (a path on the FSx mount /fsx)")
-    ssh_cidr = ssh_source(a.allowed_ssh_cidr)
+    ssh_cidr = ssh_source(a.allowed_ssh_cidr, a.allow_ssh_from_anywhere)
     if a.log_retention_days not in (1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1827, 3653):
         sys.exit("--log-retention-days: one of 1 3 5 7 14 30 60 90 120 150 180 365 400 545 731 1827 3653")
     if a.head_type not in C8G:
@@ -195,6 +208,12 @@ def main():
     for uri in filter(None, (a.src_s3, a.data_s3)):
         sb, sk = s3_split(uri)
         s3_access.append({"BucketName": sb, "KeyName": (sk + "/*") if sk else "*", "EnableWriteAccess": False})
+    head_s3_access = list(s3_access)
+    if a.skills_s3:
+        kb, kk = s3_split(a.skills_s3)
+        if not kk or kk.endswith("/") or a.skills_s3.endswith("/"):
+            sys.exit("--skills-s3 must name the archive object, e.g. s3://<bucket>/<prefix>/wrf-skills.tgz")
+        head_s3_access.append({"BucketName": kb, "KeyName": kk, "EnableWriteAccess": False})
     ssm = {"Policy": f"arn:{partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"}
     args = (["--prefix", a.stack_prefix] + (["--stack-unlimited"] if a.stack_unlimited else [])
             + (["--require-stack"] if a.require_stack else []))
@@ -205,7 +224,7 @@ def main():
         "Networking": {"SubnetId": a.head_subnet},
         "LocalStorage": {"RootVolume": {"Size": a.head_root_gb, "Encrypted": True, "VolumeType": "gp3"}},
         "Imds": {"Secured": True},
-        "Iam": {"AdditionalIamPolicies": [ssm], "S3Access": s3_access},
+        "Iam": {"AdditionalIamPolicies": [ssm], "S3Access": head_s3_access},
         "CustomActions": action,
     }
     if a.fsx_client_sg:
