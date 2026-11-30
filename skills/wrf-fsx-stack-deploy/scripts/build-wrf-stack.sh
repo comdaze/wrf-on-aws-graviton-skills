@@ -6,12 +6,16 @@
 #   build-wrf-stack.sh start    check prerequisites and start the build in the background
 #   build-wrf-stack.sh run      same, in the foreground (for sbatch on a compute node)
 #   build-wrf-stack.sh status   stage, whether it is running, last log lines
-#   build-wrf-stack.sh verify   run ${PREFIX}/scripts/wrf_verify.sh on this node
+#   build-wrf-stack.sh verify   run ${PREFIX}/scripts/wrf_verify.sh on this node; a pass after
+#                               a failed acceptance check sets the stage from verify-failed to done
 #
 # Run as a regular user with sudo rights (for example ec2-user), on a Graviton node that has
 # FSx for Lustre mounted at /fsx: a standalone build instance, or a compute node of the queue
 # the stack is built for (sbatch, see SKILL.md). Rerunning start resumes: the builder skips
 # modules that are already recorded in ${PREFIX}/aarch64/.world.
+# PREFIX and every directory above it must belong to root and not be group/world writable
+# (sticky directories excepted); a missing PREFIX is created that way. Keep the skill copy
+# outside PREFIX (e.g. /fsx/src/wrf-skills), in directories of root or this user only.
 #
 # Environment:
 #   HPC_BUILDER_DIR   builder directory, default ../builder next to this script
@@ -49,11 +53,75 @@ HPC_BUILDER_DIR=${HPC_BUILDER_DIR:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE
 die() { echo "ERROR: $*" >&2; exit 1; }
 ts() { TZ=${TZ:-Asia/Shanghai} date '+%F %T %Z'; }
 
+# The PID file holds "<host> <pid> [<Slurm job id>]": a build started with sbatch runs on a
+# compute node, so a PID alone means nothing on the head node.
+record_pid() { echo "$(hostname -s) $1 ${SLURM_JOB_ID:-}" > "${PID_FILE}"; }
+
+# Prints how the recorded build runs, nothing when it does not:
+#   "pid <pid>"                           on this host, the process is alive
+#   "job <id> on <host> (<Slurm state>)"  on another host, Slurm reports the job
+#   "on <host> (cannot confirm from here)"  on another host without a job squeue can check
 running_pid() {
-    local pid
-    pid=$(cat "${PID_FILE}" 2>/dev/null || true)
-    [[ -n "${pid}" ]] && kill -0 "${pid}" 2>/dev/null && echo "${pid}"
-    return 0
+    local host pid job state
+    { read -r host pid job < "${PID_FILE}"; } 2>/dev/null || return 0
+    if [[ -z "${pid}" && "${host}" =~ ^[0-9]+$ ]]; then pid=${host}; host=$(hostname -s); fi   # old format: a PID
+    [[ "${pid}" =~ ^[0-9]+$ ]] || return 0
+    if [[ "${host}" == "$(hostname -s)" ]]; then
+        kill -0 "${pid}" 2>/dev/null && echo "pid ${pid}"
+        return 0
+    fi
+    if [[ "${job}" =~ ^[0-9]+$ ]] && command -v squeue >/dev/null 2>&1; then
+        state=$(squeue -h -j "${job}" -o %T 2>/dev/null | head -n1 || true)
+        [[ -n "${state}" ]] && echo "job ${job} on ${host} (${state})"
+        return 0
+    fi
+    echo "on ${host} (cannot confirm from here)"
+}
+
+# refuse a second build while one may be running, also on another node (sbatch)
+not_running() {
+    local r
+    r=$(running_pid)
+    [[ -z "${r}" ]] || die "a build is already running (${r}); see: $0 status. If it is not running any more (the node is gone), remove ${PID_FILE}"
+}
+
+# 0 when every directory from $1 up to / belongs to an allowed owner ($2: "root" or
+# "root-or-me") and is not group/world writable unless it has the sticky bit
+dir_chain_ok() {
+    local d=$1 who=$2 uid mode
+    while :; do
+        read -r uid mode < <(stat -c '%u %A' -- "${d}" 2>/dev/null) || { echo "${d}"; return 1; }
+        if [[ "${uid}" != 0 && ( "${who}" != root-or-me || "${uid}" != "$(id -u)" ) ]] ||
+           ! [[ ( "${mode:0:1}" == d && "${mode:9:1}" == t ) || ( "${mode:5:1}" != w && "${mode:8:1}" != w ) ]]; then
+            echo "${d}"; return 1
+        fi
+        [[ "${d}" == / ]] && return 0
+        d=$(dirname -- "${d}")
+    done
+}
+
+# The builder copy runs with this user's sudo rights: nobody else may be able to change it.
+check_builder_dir() {
+    local real bad
+    real=$(cd "${HPC_BUILDER_DIR}" && pwd -P) || die "cannot enter ${HPC_BUILDER_DIR}"
+    bad=$(dir_chain_ok "${real}" root-or-me) ||
+        die "${bad} (at or above HPC_BUILDER_DIR=${HPC_BUILDER_DIR}) belongs to another user or is writable by other users without the sticky bit; keep the skill copy in a directory of your own, e.g. /fsx/src/wrf-skills"
+    bad=$(find "${real}/" ! -type l \( -perm -g+w -o -perm -o+w -o \( ! -user 0 ! -user "$(id -u)" \) \) -print -quit 2>/dev/null)
+    [[ -z "${bad}" ]] ||
+        die "${bad} in HPC_BUILDER_DIR is group/world writable or belongs to another user; fix it (chmod -R go-w ${real}) or unpack a fresh copy of the skill"
+}
+
+# Every library of the stack must resolve through root-owned directories that other users cannot
+# change (wrf_verify.sh checks this after the build): PREFIX and every directory above it belong
+# to root and are not group/world writable, unless they have the sticky bit.
+check_prefix_owner() {
+    local bad
+    if [[ ! -e "${PREFIX}" ]]; then
+        sudo install -d -o root -g root -m 0755 "${PREFIX}"
+    fi
+    [[ -d "${PREFIX}" && ! -L "${PREFIX}" ]] || die "PREFIX=${PREFIX} must be a directory, not a symlink"
+    bad=$(dir_chain_ok "$(cd "${PREFIX}" && pwd -P)" root) ||
+        die "${bad} (PREFIX=${PREFIX} or above) must belong to root and not be group/world writable; otherwise the acceptance check fails after the build. Fix: sudo chown root:root ${bad} && sudo chmod go-w ${bad}. Keep the skill copy outside PREFIX, e.g. /fsx/src/wrf-skills"
 }
 
 # Create or reuse a directory that only this user can change: owned by the user, mode 0700, not
@@ -89,6 +157,8 @@ preflight() {
     findmnt -n -t lustre -T "${base}" >/dev/null 2>&1 || die "${PREFIX} is not on FSx for Lustre; mount FSx at /fsx first"
     [[ -n "${HPC_BUILDER_DIR:-}" && -x "${HPC_BUILDER_DIR}/hpc_build.sh" ]] ||
         die "builder not found (expected ../builder/hpc_build.sh next to this script, or set HPC_BUILDER_DIR)"
+    check_builder_dir
+    check_prefix_owner
     local f
     for f in modules/obsgrid.sh modules/sources.lock scripts/wrf_verify.sh scripts/wrf_common.sh; do
         [[ -e "${HPC_BUILDER_DIR}/${f}" ]] || die "${HPC_BUILDER_DIR} lacks ${f}; it is not the builder this skill needs"
@@ -193,20 +263,20 @@ case "${CMD}" in
     start)
         preflight
         sudo install -d -o "$(id -un)" -m 0755 "${LOG_DIR}"
-        [[ -z "$(running_pid)" ]] || die "a build is already running (pid $(running_pid)); see: $0 status"
+        not_running
         export PREFIX HPC_BUILDER_DIR BUILDER_COMMIT WRF_VERSION WPS_VERSION WRFDA_VERSION OBSGRID_VERSION MODULES HPC_BUILD_WORKDIR
         echo starting > "${STAGE_FILE}"
         nohup setsid bash -c "$(declare -f ts builder_log private_dir run_build); RUN_LOG='${RUN_LOG}' STAGE_FILE='${STAGE_FILE}' LOG_DIR='${LOG_DIR}' run_build" \
             > /dev/null 2>&1 < /dev/null &
-        echo $! > "${PID_FILE}"
-        echo "started pid $(cat "${PID_FILE}") at $(ts)"
+        record_pid $!
+        echo "started pid $! on $(hostname -s) at $(ts)"
         echo "progress: $0 status    log: ${RUN_LOG}"
         ;;
     run)
         preflight
         sudo install -d -o "$(id -un)" -m 0755 "${LOG_DIR}"
-        [[ -z "$(running_pid)" ]] || die "a build is already running (pid $(running_pid)); see: $0 status"
-        echo $$ > "${PID_FILE}"
+        not_running
+        record_pid $$
         echo starting > "${STAGE_FILE}"
         echo "building in the foreground on $(hostname -s); log: ${RUN_LOG}"
         run_build
@@ -216,6 +286,7 @@ case "${CMD}" in
     status)
         pid=$(running_pid)
         echo "stage: $(cat "${STAGE_FILE}" 2>/dev/null || echo not-started)   running: ${pid:-no}"
+        [[ -n "${pid}" ]] || [[ ! -s "${PID_FILE}" ]] || echo "last build: $(cat "${PID_FILE}")"
         [[ -f "${RUN_LOG}" ]] && tail -n 8 "${RUN_LOG}"
         bl=$(builder_log)
         if [[ -n "${bl}" ]]; then
@@ -224,8 +295,19 @@ case "${CMD}" in
         fi
         ;;
     verify)
-        exec env PREFIX="${PREFIX}" "${PREFIX}/scripts/wrf_verify.sh" "${@:2}"
+        # After a failed acceptance check has been fixed (for example the ownership of PREFIX),
+        # rerunning verify is enough: a pass turns the stage verify-failed into done.
+        rc=0
+        env PREFIX="${PREFIX}" "${PREFIX}/scripts/wrf_verify.sh" "${@:2}" || rc=$?
+        if (( rc == 0 )) && [[ "$(cat "${STAGE_FILE}" 2>/dev/null)" == verify-failed ]]; then
+            if echo "done" 2>/dev/null > "${STAGE_FILE}"; then
+                echo "stage: verify-failed -> done"
+            else
+                echo "verification passed; ${STAGE_FILE} is not writable by $(id -un), stage left at verify-failed" >&2
+            fi
+        fi
+        exit "${rc}"
         ;;
     *)
-        sed -n '2,30p' "$0"; exit 2 ;;
+        sed -n '2,34p' "$0"; exit 2 ;;
 esac
