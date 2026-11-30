@@ -29,6 +29,20 @@ The skills follow the Agent Skills format (`SKILL.md` plus `scripts/` and `refer
 Claude Code and Codex; see `skills/wrf-fsx-stack-deploy/references/install.md`. The skill instructions and
 references are written in Chinese.
 
+## Test coverage
+
+Tested end to end in cn-northwest-1 (ParallelCluster 3.16, Amazon Linux 2023, FSx for Lustre 2.15, S3 source cache):
+cluster creation from the generated configuration, the full stack build on a compute node, acceptance on a
+c8g.16xlarge queue and a c8g.24xlarge EFA queue, Hurricane Matthew, and CONUS 12 km on 1 and 2 nodes.
+
+Not covered yet:
+- Global regions, and downloads straight from upstream sites (all builds used the S3 source cache); the Noah-MP
+  checkout by commit is only used when building from a tag archive.
+- Creating a new FSx file system (an existing one was reused), the c8g.48xlarge `large` preset, a standalone build
+  instance with the dedicated client security group, the `fast` profile with `--stack-unlimited`, and
+  `stage-data.sh fetch` from NCAR.
+- WRFDA and OBSGRID runs with public data (`wrf_verify.sh` reports them as NOT_VERIFIED).
+
 ## Security defaults
 
 - Every source archive is checked against the SHA256 in `builder/modules/sources.lock` before it is extracted; an

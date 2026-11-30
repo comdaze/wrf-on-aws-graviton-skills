@@ -27,6 +27,17 @@
 skill 采用 Agent Skills 格式（`SKILL.md` 加 `scripts/`、`references/`），可在 Kiro、Claude Code、Codex 中使用，
 安装方法见 `skills/wrf-fsx-stack-deploy/references/install.md`。
 
+## 测试范围
+
+已在宁夏区端到端实测（ParallelCluster 3.16、Amazon Linux 2023、FSx for Lustre 2.15、S3 源码缓存）：用生成的配置建集群，
+在计算节点上完整编译软件栈，c8g.16xlarge 队列和 c8g.24xlarge EFA 队列验收，Hurricane Matthew，CONUS 12 km 1 节点和 2 节点。
+
+还没有覆盖：
+- 全球区域，以及直接从上游网站下载源码（所有编译都走了 S3 源码缓存）；按 commit 检出 Noah-MP 只在用 tag 源码包编译时才会用到。
+- 新建 FSx（测试复用了已有的 FSx）、c8g.48xlarge 的 `large` 预设、使用专用客户端安全组的独立编译机、
+  `fast` 编译选项配合 `--stack-unlimited`、`stage-data.sh fetch` 从 NCAR 下载。
+- WRFDA 和 OBSGRID 的公开数据算例（`wrf_verify.sh` 报 NOT_VERIFIED）。
+
 ## 安全相关的默认行为
 
 - 每个源码包解压前按 `builder/modules/sources.lock` 校验 SHA256；没有登记的包直接报错，只有把确切文件名写进
