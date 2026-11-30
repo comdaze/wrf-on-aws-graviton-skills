@@ -1,8 +1,8 @@
-# WRF on AWS Graviton
+# WRF on AWS Graviton Skills
 
 English | [中文](README.zh-CN.md)
 
-A delivery kit for deploying and running WRF on AWS, for this one combination only:
+Agent Skills (and supporting tools) for deploying and running WRF on AWS, for this one combination only:
 
 | Layer | Choice |
 |--|--|

@@ -1,8 +1,8 @@
-# WRF on AWS Graviton
+# WRF on AWS Graviton Skills
 
 [English](README.md) | 中文
 
-在 AWS 上部署和运行 WRF 的交付方案，只针对下面这一套组合：
+在 AWS 上部署和运行 WRF 的 Agent Skills（及配套工具），只针对下面这一套组合：
 
 | 层 | 选型 |
 |--|--|

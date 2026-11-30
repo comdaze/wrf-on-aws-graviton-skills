@@ -21,7 +21,7 @@ wrf-fsx-stack-deploy/
 ## 安装方法
 用软链接，这样仓库更新后各工具会同时生效：
 ```bash
-REPO=~/Workspaces/wrf-on-aws-graviton
+REPO=~/Workspaces/wrf-on-aws-graviton-skills   # git clone git@github.com:comdaze/wrf-on-aws-graviton-skills.git
 for d in ~/.kiro/skills ~/.claude/skills ~/.codex/skills; do
   mkdir -p "$d"
   for s in wrf-fsx-stack-deploy wrf-pcluster-deploy wrf-run; do ln -sfn "$REPO/skills/$s" "$d/$s"; done
