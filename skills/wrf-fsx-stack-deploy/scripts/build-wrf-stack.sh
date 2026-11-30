@@ -22,6 +22,8 @@
 #
 # Environment:
 #   HPC_BUILDER_DIR   builder directory, default ../builder next to this script
+#   HPC_BUILDER_SHA256  required unless the builder is a git checkout: the builder-sha256 printed by
+#                     package-skills.sh where the skills were packed; a copy that differs is refused
 #   PREFIX            install prefix, must be on FSx for Lustre (default /fsx)
 #   HPC_SRC_S3        s3:// source cache (China regions); needs AWS_REGION and S3 read access
 #   HPC_SRC_CACHE     local or FSx directory with the source archives instead of HPC_SRC_S3
@@ -222,6 +224,13 @@ preflight() {
     tree_sha=$(cd "${HPC_BUILDER_DIR}" && find . -path ./hpc_build -prune -o \( -type f -o -type l \) -print0 | LC_ALL=C sort -z |
         xargs -0 sha256sum | sha256sum | awk '{print $1}') || tree_sha=
     [[ "${tree_sha}" =~ ^[0-9a-f]{64}$ ]] || die "cannot compute the sha256 of ${HPC_BUILDER_DIR}"
+    # The builder runs with sudo rights: a copy unpacked from an archive must be the one that was
+    # packed, i.e. match the builder-sha256 package-skills.sh printed where the skills were packed.
+    if [[ -n "${HPC_BUILDER_SHA256:-}" ]]; then
+        [[ "${HPC_BUILDER_SHA256}" =~ ^[0-9a-f]{64}$ ]] || die "HPC_BUILDER_SHA256 must be 64 lowercase hex digits"
+        [[ "${tree_sha}" == "${HPC_BUILDER_SHA256}" ]] ||
+            die "the builder-sha256 of ${HPC_BUILDER_DIR} is ${tree_sha}, not HPC_BUILDER_SHA256=${HPC_BUILDER_SHA256}: this copy is not the one that was packed; unpack the archive again after checking its sha256"
+    fi
     if git -C "${HPC_BUILDER_DIR}" rev-parse HEAD >/dev/null 2>&1; then
         [[ -z "$(git -C "${HPC_BUILDER_DIR}" status --porcelain -- .)" ]] ||
             die "${HPC_BUILDER_DIR} has uncommitted changes; commit them first so the build can be traced"
@@ -229,8 +238,10 @@ preflight() {
     else
         version=$(awk -F'"' '/^  version:/ {print $2; exit}' "${HPC_BUILDER_DIR}/../SKILL.md" 2>/dev/null)
         [[ -n "${version}" ]] || die "not a git checkout and no version in ${HPC_BUILDER_DIR}/../SKILL.md; install the skill from a release or a git clone"
+        [[ -n "${HPC_BUILDER_SHA256:-}" ]] ||
+            die "${HPC_BUILDER_DIR} is not a git checkout: set HPC_BUILDER_SHA256 to the builder-sha256 that package-skills.sh printed on the machine where the skills were packed (or build from a git clone)"
         BUILDER_COMMIT="skill-version=${version} builder-sha256=${tree_sha}"
-        echo "builder ${HPC_BUILDER_DIR}: not a git checkout; skill ${version}, builder-sha256 ${tree_sha} (compare with the value from a trusted copy, builder/README.md)" >&2
+        echo "builder ${HPC_BUILDER_DIR}: not a git checkout; skill ${version}, builder-sha256 ${tree_sha} matches HPC_BUILDER_SHA256" >&2
     fi
     if [[ -n "${HPC_SRC_S3:-}" ]]; then
         [[ -n "${AWS_REGION:-}" ]] || die "HPC_SRC_S3 needs AWS_REGION"
@@ -353,7 +364,8 @@ case "${CMD}" in
         # After a failed acceptance check has been fixed (for example the ownership of PREFIX),
         # rerunning verify is enough: a pass without extra arguments turns the stage verify-failed
         # into done. wrf_verify.sh runs with this user's sudo rights, so it is only started when
-        # PREFIX and the script belong to root and others cannot write them. Nothing is created.
+        # PREFIX, ${PREFIX}/scripts and the build paths below PREFIX pass the same checks as before a
+        # build (check_prefix_content). Nothing is created.
         [[ -d "${PREFIX}" && ! -L "${PREFIX}" ]] || die "PREFIX=${PREFIX} is not a directory (or is a symlink)"
         bad=$(prefix_chain_ok "$(cd "${PREFIX}" && pwd -P)") ||
             die "${bad} (PREFIX=${PREFIX} or above) must belong to root and not be group/world writable (no sticky bit on PREFIX itself); not running ${PREFIX}/scripts/wrf_verify.sh. Fix: sudo chown root:root ${bad} && sudo chmod go-w,a-t ${bad}"
@@ -366,6 +378,9 @@ case "${CMD}" in
         bad=$(find "${PREFIX}/scripts/" -mindepth 1 \( -type l -o ! -user 0 -o -perm -g+w -o -perm -o+w \) -print -quit 2>/dev/null)
         [[ -z "${bad}" ]] ||
             die "${bad} is a symlink, does not belong to root or is group/world writable; not running ${PREFIX}/scripts/wrf_verify.sh. Fix: sudo chown -R root:root ${PREFIX}/scripts && sudo chmod -R go-w ${PREFIX}/scripts"
+        # wrf_verify.sh also runs the stack's executables (ldd, mpirun) from ${PREFIX}/aarch64:
+        # the same content check as before a build (it only reads, nothing is created)
+        check_prefix_content
         rc=0
         env PREFIX="${PREFIX}" "${PREFIX}/scripts/wrf_verify.sh" "${@:2}" || rc=$?
         if (( rc == 0 && $# == 1 )) && [[ "$(cat "${STAGE_FILE}" 2>/dev/null)" == verify-failed ]]; then
@@ -378,5 +393,5 @@ case "${CMD}" in
         exit "${rc}"
         ;;
     *)
-        sed -n '2,34p' "$0"; exit 2 ;;
+        sed -n '2,36p' "$0"; exit 2 ;;
 esac

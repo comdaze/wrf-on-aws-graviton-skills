@@ -21,6 +21,7 @@ import argparse
 import ipaddress
 import json
 import re
+import subprocess
 import sys
 
 # vCPUs, EFA support (Graviton4 c8g family, cn-north-1 / cn-northwest-1 / global regions)
@@ -82,11 +83,31 @@ def check(value, pattern, what):
     return value
 
 
-def ssh_source(value, allow_anywhere=False):
+def ssh_source(value, region, allow_anywhere=False):
     """--allowed-ssh-cidr: an IPv4/IPv6 CIDR or a managed prefix list ID. A /0 (0.0.0.0/0, ::/0)
     is refused unless allow_anywhere (--allow-ssh-from-anywhere) is given."""
     if re.fullmatch(r"pl-[0-9a-f]{8,17}", value):
-        # a managed prefix list is the allow list the operator chose; its entries are not read here
+        # a managed prefix list may itself hold 0.0.0.0/0: read its entries (aws CLI, read-only
+        # ec2:GetManagedPrefixListEntries) and apply the same rule; refuse when they cannot be read
+        try:
+            out = subprocess.run(
+                ["aws", "ec2", "get-managed-prefix-list-entries", "--prefix-list-id", value,
+                 "--region", region, "--query", "Entries[].Cidr", "--output", "json"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120, check=True).stdout
+            cidrs = json.loads(out) or []
+        except (OSError, subprocess.SubprocessError, ValueError) as e:
+            detail = getattr(e, "stderr", "") or str(e)
+            sys.exit(f"--allowed-ssh-cidr {value}: cannot read the entries of the prefix list with the aws CLI "
+                     f"({detail.strip()[:200]}); give a CIDR instead, or run where the CLI can call "
+                     "ec2:GetManagedPrefixListEntries")
+        anywhere = [c for c in cidrs if ipaddress.ip_network(c, strict=False).prefixlen == 0]
+        if anywhere:
+            if not allow_anywhere:
+                sys.exit(f"--allowed-ssh-cidr {value}: the prefix list holds {', '.join(anywhere)}, which would open SSH "
+                         "on the head node to the whole internet; use another list or a CIDR, or add "
+                         "--allow-ssh-from-anywhere if that is intended")
+            print(f"WARNING: --allowed-ssh-cidr {value} holds {', '.join(anywhere)} and opens SSH on the head node to "
+                  "the whole internet (--allow-ssh-from-anywhere)", file=sys.stderr)
         return value
     try:
         net = ipaddress.ip_network(value, strict=True)
@@ -165,11 +186,13 @@ def main():
     ap.add_argument("--key-name", help="EC2 key pair; omit to use Session Manager only")
     ap.add_argument("--allowed-ssh-cidr", required=True,
                     help="CIDR or managed prefix list (pl-...) allowed to reach SSH on the head node, e.g. the VPC "
-                    "CIDR or an admin network; a prefix list is taken as the allow list the operator chose. "
-                    "Required: ParallelCluster opens port 22 to 0.0.0.0/0 otherwise, even without a key pair. "
-                    "0.0.0.0/0 and ::/0 are refused unless --allow-ssh-from-anywhere is given")
+                    "CIDR or an admin network. Required: ParallelCluster opens port 22 to 0.0.0.0/0 otherwise, even "
+                    "without a key pair. 0.0.0.0/0 and ::/0 are refused unless --allow-ssh-from-anywhere is given; "
+                    "the entries of a prefix list are read with the aws CLI (ec2:GetManagedPrefixListEntries) and "
+                    "checked the same way")
     ap.add_argument("--allow-ssh-from-anywhere", action="store_true",
-                    help="accept a /0 --allowed-ssh-cidr (SSH open to the internet); a warning is still printed")
+                    help="accept a /0 --allowed-ssh-cidr, or a prefix list holding one (SSH open to the internet); a "
+                    "warning is still printed")
     ap.add_argument("--require-stack", action="store_true",
                     help="nodes fail to start when the WRF stack under --stack-prefix does not load (use once "
                     "the stack is built; by default a missing stack is only a warning, so the cluster can be "
@@ -192,7 +215,7 @@ def main():
         check(sg, r"sg-[0-9a-f]{8,17}", "--fsx-client-sg")
     check(a.key_name, r"[A-Za-z0-9._-]{1,255}", "--key-name")
     check(a.stack_prefix, r"/fsx(/[A-Za-z0-9._-]+)*", "--stack-prefix (a path on the FSx mount /fsx)")
-    ssh_cidr = ssh_source(a.allowed_ssh_cidr, a.allow_ssh_from_anywhere)
+    ssh_cidr = ssh_source(a.allowed_ssh_cidr, a.region, a.allow_ssh_from_anywhere)
     if a.log_retention_days not in (1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1827, 3653):
         sys.exit("--log-retention-days: one of 1 3 5 7 14 30 60 90 120 150 180 365 400 545 731 1827 3653")
     if a.head_type not in C8G:

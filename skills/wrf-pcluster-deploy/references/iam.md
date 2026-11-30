@@ -15,7 +15,7 @@ ParallelCluster 官方文档 "AWS Identity and Access Management permissions in 
 
 `wrf-fsx-stack-deploy/scripts/fsx-precheck.sh` 只读，另外需要：`fsx:DescribeFileSystems`、
 `ec2:DescribeSubnets`、`ec2:DescribeNetworkInterfaces`、`ec2:DescribeSecurityGroups`、
-`ec2:GetManagedPrefixListEntries`（安全组规则用了前缀列表时）。
+`ec2:GetManagedPrefixListEntries`（安全组规则用了前缀列表时；`make-cluster-config.py` 的 `--allowed-ssh-cidr` 是前缀列表时也要用它读出条目）。
 
 ## 集群节点
 生成的配置不使用自定义角色，由 ParallelCluster 创建，额外只加：

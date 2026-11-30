@@ -52,7 +52,8 @@ Not covered yet:
   archive that is not listed stops the build unless its exact file name is in `HPC_UNPINNED_SOURCES`.
 - Downloads verify TLS certificates; Noah-MP is checked out at the commit each WRF release pins.
 - The generated cluster allows SSH only from the CIDR or prefix list given with `--allowed-ssh-cidr` (required;
-  `0.0.0.0/0` and `::/0` are refused unless `--allow-ssh-from-anywhere` is given), uses IMDSv2 only, and sends its
+  `0.0.0.0/0` and `::/0`, also inside a prefix list, whose entries are read with the AWS CLI, are refused unless
+  `--allow-ssh-from-anywhere` is given), uses IMDSv2 only, and sends its
   logs to CloudWatch Logs. Only administrators should be able to write the S3 object of `node-bootstrap.sh`, which
   every node runs as root (see `wrf-pcluster-deploy/references/iam.md`).
 - The FSx and its clients use dedicated security groups (never the VPC default group) whose rules take security
@@ -61,7 +62,9 @@ Not covered yet:
 - Nodes set systemd-logind `RemoveIPC=no`, so MPI shared memory survives logouts (without it, EFA jobs can hang).
 - Build, run and data directories must belong to the user who uses them and sit in a path that other users
   cannot change. The stack PREFIX itself must belong to root and not be group/world writable (no sticky-bit exception; on a 1777 `/fsx` use a dedicated directory such as `/fsx/wrf-stack/4.6.0`), and so must every directory above it unless sticky; existing build paths below it (`scripts`, `aarch64`, `src-cache`, `log`, `spooler`) are checked before the build, and `verify` refuses to run an unsafe `wrf_verify.sh`. Directory trees that are read or copied (skill copy, case data, smoke case) must not contain symlinks.
-  The skill copy (e.g. `/fsx/src/wrf-skills`, outside PREFIX) must belong to root or the build user. Case data
+  The skill copy (e.g. `/fsx/src/wrf-skills`, outside PREFIX) must belong to root or the build user; unless it is a
+  git clone, the build also requires `HPC_BUILDER_SHA256`, the builder digest `package-skills.sh` prints, and refuses
+  a copy that differs. `package-skills.sh` refuses links inside the skills, so no outside file is packed. Case data
   must carry the `stage-data.sh` marker and belong to the user who runs the case, or to root.
 
 ## License

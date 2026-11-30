@@ -79,13 +79,17 @@ fi
 
 # ParallelCluster mounts SharedStorage without nosuid,nodev and cannot be given mount options:
 # remount here. Only for this boot; the fstab written by ParallelCluster stays as it is.
-fsx_opts=$(findmnt -n -t lustre -o OPTIONS /fsx 2>/dev/null | head -n1 || true)
-if [[ ",${fsx_opts}," != *,nosuid,* || ",${fsx_opts}," != *,nodev,* ]]; then
-    if mount -o remount,nosuid,nodev /fsx 2>/dev/null; then
-        log "remounted /fsx with nosuid,nodev (this boot only)"
-    else
-        log "WARN: could not remount /fsx with nosuid,nodev"
-    fi
+# A node must not join with a setuid-capable /fsx (users can write to shared directories there):
+# when the remount fails or the options are still missing, the bootstrap fails.
+fsx_nosuid_nodev() {
+    local o
+    o=$(findmnt -n -t lustre -o OPTIONS /fsx 2>/dev/null | head -n1 || true)
+    [[ ",${o}," == *,nosuid,* && ",${o}," == *,nodev,* ]]
+}
+if ! fsx_nosuid_nodev; then
+    mount -o remount,nosuid,nodev /fsx 2>/dev/null || true
+    fsx_nosuid_nodev || { log "ERROR: /fsx is mounted without nosuid,nodev and the remount did not change that"; exit 1; }
+    log "remounted /fsx with nosuid,nodev (this boot only)"
 fi
 
 if (( STACK_UNLIMITED )); then

@@ -36,7 +36,7 @@ metadata:
 | FSx ID | 是 | 先用 `wrf-fsx-stack-deploy` 的 `fsx-precheck.sh` 检查 |
 | FSx 客户端安全组 | 是 | 专用的 `wrf-fsx-client-sg`（`--fsx-client-sg`），不能是 VPC 默认安全组或 FSx 自己的安全组；没有时按 `wrf-fsx-stack-deploy/references/fsx.md` 新建（先问用户） |
 | S3 前缀 | 是 | 放 `node-bootstrap.sh`；中国区还要放源码缓存和算例数据 |
-| 允许 SSH 的来源 | 是 | `--allowed-ssh-cidr`：VPC CIDR、管理网段或前缀列表（`pl-...`，视为操作者选定的允许列表）。不给时 ParallelCluster 会对 0.0.0.0/0 开放 22 端口，所以生成脚本要求必填；`0.0.0.0/0`、`::/0` 默认拒绝，用户明确要求时才加 `--allow-ssh-from-anywhere`（仍会打印警告） |
+| 允许 SSH 的来源 | 是 | `--allowed-ssh-cidr`：VPC CIDR、管理网段或前缀列表（`pl-...`；生成脚本用 AWS CLI 读出它的条目，需要 `ec2:GetManagedPrefixListEntries`，读不出来就拒绝）。不给时 ParallelCluster 会对 0.0.0.0/0 开放 22 端口，所以生成脚本要求必填；`0.0.0.0/0`、`::/0`（包括前缀列表里的）默认拒绝，用户明确要求时才加 `--allow-ssh-from-anywhere`（仍会打印警告） |
 | 登录方式 | 否 | 默认只用 Session Manager；要 SSH 时再提供密钥对 |
 
 ### 业务类型和队列
@@ -69,6 +69,7 @@ metadata:
 | `WRF_SKILL_SCRIPTS` | 在计算节点上编译时，提交前必须设 | 无，例如 `/fsx/src/wrf-skills/wrf-fsx-stack-deploy/scripts` | `build-on-compute.sbatch` |
 | `WRF_RUN_SCRIPTS` | 跑算例时，提交前必须设 | 无，例如 `/fsx/src/wrf-skills/wrf-run/scripts` | `matthew.sbatch`、`conus12km.sbatch` |
 | `HPC_SRC_S3` | 中国区编译时必须设 | 无（生成配置时 `--src-s3` 给同一个前缀） | `build-wrf-stack.sh` |
+| `HPC_BUILDER_SHA256` | 从 skill 包解压的副本编译时必须设（git clone 不需要） | 无，`package-skills.sh` 打印的 `builder-sha256` | `build-wrf-stack.sh`、`build-on-compute.sbatch` |
 | `AWS_REGION` | 本机的所有 AWS 命令；节点上用 `HPC_SRC_S3` 编译时 | 无 | `fsx-precheck.sh`、`ssm-run.sh`、`build-wrf-stack.sh`、`pcluster` |
 
 ## 执行方式
@@ -145,7 +146,7 @@ pcluster describe-cluster --cluster-name <name> --region $AWS_REGION --query clu
 失败时用 `pcluster get-cluster-stack-events` 和头节点的 `/var/log/cfn-init.log`、`/var/log/parallelcluster/` 找第一处错误。
 
 ### 7. 把 skill 放到集群上，编译软件栈
-本机打包（`tar -czh` 跟随符号链接，macOS 上不带扩展属性），记下打印的 sha256，上传：
+本机打包，记下打印的两个值：包的 `sha256` 和 `builder-sha256`。skill 目录本身可以是符号链接（安装的 skill 指向 clone），skill 里面有任何符号链接就报错（打包不跟随链接，以免把外部文件带进包里）；macOS 上不带扩展属性。上传：
 ```bash
 scripts/package-skills.sh -o wrf-skills.tgz --upload s3://<bucket>/<prefix>/wrf-skills.tgz
 ```
@@ -162,6 +163,7 @@ tar -xzf /tmp/wrf-skills.tgz -C /fsx/src/wrf-skills --no-same-owner && chmod -R 
   ```bash
   export PREFIX=/fsx WRF_SKILL_SCRIPTS=/fsx/src/wrf-skills/wrf-fsx-stack-deploy/scripts
   export HPC_SRC_S3=s3://<bucket>/<src-prefix> AWS_REGION=<region>   # 中国区
+  export HPC_BUILDER_SHA256=<package-skills.sh 打印的 builder-sha256>   # 解压的副本必须设；不一致就拒绝编译
   sbatch --partition=<queue> $WRF_SKILL_SCRIPTS/build-on-compute.sbatch
   $WRF_SKILL_SCRIPTS/build-wrf-stack.sh status                          # 头节点上看进度
   ```

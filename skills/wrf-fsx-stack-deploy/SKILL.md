@@ -36,6 +36,7 @@ metadata:
 | FSx | 是 | 已有 FSx 的 ID，或者请用户确认新建（见 `references/fsx.md`） |
 | 编译位置 | 是 | 独立编译机，或集群某个队列的计算节点（见第 3 步） |
 | `HPC_SRC_S3` | 中国区必填 | 源码缓存的 S3 前缀 |
+| `HPC_BUILDER_SHA256` | skill 副本不是 git clone 时必填 | `package-skills.sh` 打包时打印的 `builder-sha256`；`build-wrf-stack.sh` 在编译前算出副本的值，不一致就拒绝（builder 以 sudo 权限运行） |
 | `HPC_OPT_PROFILE` | 否 | 默认 `ieee`；`fast` 快约 3.5%，但作业必须 `ulimit -s unlimited` |
 | `PREFIX` | 否 | 默认 `/fsx`。PREFIX 本身必须属于 root、不能被组或其他用户写，**不接受粘滞位**；往上每一级目录同样，但可以带粘滞位。`/fsx` 是 1777 时不要用 `PREFIX=/fsx`，改用专用目录，例如 `/fsx/wrf-stack/4.6.0`，见第 5 步 |
 
@@ -86,6 +87,7 @@ metadata:
 ```bash
 export PREFIX=/fsx                                               # 默认值；非默认时每条命令都要带上
 export HPC_SRC_S3=s3://<bucket>/<prefix> AWS_REGION=<region>   # 中国区
+export HPC_BUILDER_SHA256=<builder-sha256>                       # 副本不是 git clone 时（package-skills.sh 打印）
 scripts/build-wrf-stack.sh start      # 后台：wrf → wps → wrfda → obsgrid，然后自动验收
 scripts/build-wrf-stack.sh status     # 阶段、是否在运行、最近日志
 ```
@@ -99,7 +101,7 @@ scripts/build-wrf-stack.sh status     # 阶段、是否在运行、最近日志
 - `${PREFIX}/log` 里的编译和验收日志所有用户可读（不含凭证）；站点要求不可读时的做法见 `references/troubleshooting.md`。
 
 ### 6. 验收
-- 在每个队列的一个计算节点上运行 `scripts/build-wrf-stack.sh verify`（即 `${PREFIX}/scripts/wrf_verify.sh`）。它以有 sudo 权限的用户执行该脚本，所以先做 PREFIX 链检查，并要求 `${PREFIX}/scripts` 和 `wrf_verify.sh` 属于 root、不能被组或其他用户写，不合格就拒绝执行（`verify` 不创建任何东西）。
+- 在每个队列的一个计算节点上运行 `scripts/build-wrf-stack.sh verify`（即 `${PREFIX}/scripts/wrf_verify.sh`）。它以有 sudo 权限的用户执行该脚本，所以先做 PREFIX 链检查，要求 `${PREFIX}/scripts` 里的每个文件属于 root、不能被组或其他用户写，并对 `aarch64` 等构建路径做和编译前相同的检查（脚本会运行其中的程序），不合格就拒绝执行（`verify` 不创建任何东西）。
 - 检查：编译器和 MPI 来自 FSx、MPI wrapper 调用的是栈内编译器、Open MPI 带 OFI（EFA）、两 rank MPI、NetCDF classic 和 NetCDF-4 读写、所有程序 ldd 和 RPATH 不出 PREFIX、编译 CPU 与当前节点兼容。
 - 自动验收失败时 stage 为 `verify-failed`。修正原因（例如 PREFIX 的属主和权限）后**只需重跑** `scripts/build-wrf-stack.sh verify`，不用重编；通过后 stage 自动改为 `done`（只对不带额外参数的 `verify`；带参数如 `verify --smoke <目录>` 照常转发但不改 stage）。
 - "libraries outside PREFIX and the OS image" 和 "library paths that non-root users can change" 是两种不同的 FAIL：前者是库的来源不对，后者是路径的属主或权限不对（见 `references/troubleshooting.md`）。

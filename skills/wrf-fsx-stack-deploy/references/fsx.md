@@ -59,7 +59,7 @@ sudo mount -t lustre -o noatime,flock,nosuid,nodev "${FSX_DNS}@tcp:/${FSX_MOUNTN
 ```
 独立节点用 `sudo scripts/node-bootstrap.sh --fsx-dns <dns> --mountname <name>` 挂载并写入 fstab（`_netdev,noatime,flock,nosuid,nodev`），否则重启后不会自动挂载。
 `nosuid,nodev`：栈里没有 setuid 程序和设备文件，共享文件系统上也不该有，这两个选项让其他用户放到 FSx 上的这类文件不起作用。
-集群节点由 ParallelCluster 的 SharedStorage（`FsxLustreSettings.FileSystemId`）挂载，ParallelCluster 3 不支持自定义挂载选项，不要再写 fstab。`node-bootstrap.sh` 发现 `/fsx` 已挂载但缺 `nosuid` 或 `nodev` 时，执行 `mount -o remount,nosuid,nodev /fsx`；失败只打印警告，不让脚本失败。**重新挂载只对本次开机有效**，ParallelCluster 写的 fstab 不变，节点重启后由 OnNodeConfigured 再执行一次。
+集群节点由 ParallelCluster 的 SharedStorage（`FsxLustreSettings.FileSystemId`）挂载，ParallelCluster 3 不支持自定义挂载选项，不要再写 fstab。`node-bootstrap.sh` 发现 `/fsx` 已挂载但缺 `nosuid` 或 `nodev` 时，执行 `mount -o remount,nosuid,nodev /fsx`；重新挂载失败或之后仍缺这两个选项时脚本失败退出，节点不会带着可用 setuid 的 `/fsx` 加入集群（AL2023 + Lustre 2.15 的头节点和计算节点上实测重新挂载成功）。**重新挂载只对本次开机有效**，ParallelCluster 写的 fstab 不变；重启过的节点用 `findmnt -n -o OPTIONS /fsx` 核对，缺少时以 root 重新运行 `node-bootstrap.sh`。
 
 `PREFIX` 不要直接用 1777 的 `/fsx`：PREFIX 本身必须属于 root、不能被组或其他用户写，没有粘滞位例外。用专用目录，例如 `PREFIX=/fsx/wrf-stack/4.6.0`（由 `build-wrf-stack.sh` 以 root 创建）。
 
