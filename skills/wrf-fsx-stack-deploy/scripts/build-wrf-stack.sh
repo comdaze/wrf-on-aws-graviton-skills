@@ -271,7 +271,9 @@ run_build() {   # runs in the background
         ( while sleep 30; do for f in "${work}"/hpc_build/.hpc_build-*.log; do
               [[ -f "${f}" ]] && cp -f "${f}" "${LOG_DIR}/hpc_build-$(hostname -s).log"; done; done ) &
         mirror_pid=$!
-        trap '[[ -n "${mirror_pid}" ]] && { kill "${mirror_pid}"; wait "${mirror_pid}"; } 2>/dev/null; cp -f "${work}"/hpc_build/.hpc_build-*.log "${LOG_DIR}/hpc_build-$(hostname -s).log" 2>/dev/null' RETURN
+        # "|| true": wait returns 143 for the killed loop, which under set -e ("run") would end the
+        # script with 143 after a successful build and fail the sbatch job
+        trap '[[ -n "${mirror_pid}" ]] && { kill "${mirror_pid}"; wait "${mirror_pid}"; } 2>/dev/null || true; cp -f "${work}"/hpc_build/.hpc_build-*.log "${LOG_DIR}/hpc_build-$(hostname -s).log" 2>/dev/null || true' RETURN
     else
         cd "${HPC_BUILDER_DIR}"
     fi
