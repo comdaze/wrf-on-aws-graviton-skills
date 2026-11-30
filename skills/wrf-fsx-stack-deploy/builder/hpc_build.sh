@@ -259,49 +259,26 @@ verify_sources()
     done
 }
 
-# Every module of a stack must be built with the stack compiler. With a vendor compiler that
-# lives under ${HPC_PREFIX}/opt, a broken module environment would otherwise fall back to the
-# system gcc without any error.
+# Every module of a stack must be built with the stack compiler. The Arm compiler lives under
+# ${HPC_PREFIX}/opt; a broken module environment would otherwise fall back to the system gcc
+# without any error.
 check_stack_compiler()
 {
-    case "${HPC_COMPILER}" in
-	"armgcc"|"armclang"|"gcc"|"clang")
-	    local cc_path
-	    cc_path=$(readlink -f "$(command -v ${CC:-gcc})" 2>/dev/null)
-	    if [[ "${cc_path}" != ${HPC_PREFIX}/opt/* ]]
-	    then
-		echo "ERROR: ${HPC_COMPILER} stack, but the C compiler is ${cc_path:-not found} (expected under ${HPC_PREFIX}/opt)." | tee -a ${HPC_BUILD_LOG}
-		echo "       Check the module environment: module avail; module list" | tee -a ${HPC_BUILD_LOG}
-		exit 1
-	    fi
-	    echo "zzz *** $(date) *** Stack compiler: ${cc_path} ($(${CC:-gcc} -dumpversion))" | tee -a ${HPC_BUILD_LOG}
-	    ;;
-    esac
+    local cc_path
+    cc_path=$(readlink -f "$(command -v ${CC:-gcc})" 2>/dev/null)
+    if [[ "${cc_path}" != ${HPC_PREFIX}/opt/* ]]
+    then
+	echo "ERROR: ${HPC_COMPILER} stack, but the C compiler is ${cc_path:-not found} (expected under ${HPC_PREFIX}/opt)." | tee -a ${HPC_BUILD_LOG}
+	echo "       Check the module environment: module avail; module list" | tee -a ${HPC_BUILD_LOG}
+	exit 1
+    fi
+    echo "zzz *** $(date) *** Stack compiler: ${cc_path} ($(${CC:-gcc} -dumpversion))" | tee -a ${HPC_BUILD_LOG}
 }
 
 change_workdir()
 {
     mkdir -p ${WORKDIR}
     cd ${WORKDIR}
-}
-
-get_compiler()
-{
-    if [ "${HPC_USE_VENDOR_COMPILER}" == "false" ]
-    then
-        return
-    fi
-
-    if [ "${SARCH}" == "x86_64" ]
-    then
-        export HPC_COMPILER=icc
-    elif [ "${SARCH}" == "amd64" ]
-    then
-        export HPC_COMPILER=amdclang
-    elif [ "${SARCH}" == "aarch64" ]
-    then
-         export HPC_COMPILER=armgcc
-    fi
 }
 
 update_world()
@@ -317,14 +294,23 @@ record_build_info()
 	sudo tee -a ${HPC_PREFIX}/${HPC_COMPILER}/${HPC_MPI}/.build-info > /dev/null 2>&1
 }
 
+# search_world <compiler>-<mpi>-<module> [<version>]
+# With a version: that exact line of .world. Without: the module at any version, that is a line
+# "<compiler>-<mpi>-<module>-<version>" whose version has no "-" (module versions never do), so
+# armgcc-openmpi-wrf does not match armgcc-openmpi-wrfda-4.6.0.
 search_world()
 {
-    if [ x"${1}" == "x" ]
+    if [ -z "${1}" ]
     then
-	return -1
+	return 1
     fi
-    grep -q "^${1}" ${HPC_PREFIX}/.world > /dev/null 2>&1
-    return $?
+    if [ -n "${2}" ]
+    then
+	grep -qxF -- "${1}-${2}" ${HPC_PREFIX}/.world > /dev/null 2>&1
+	return $?
+    fi
+    awk -v p="${1}-" 'index($0, p) == 1 && length($0) > length(p) && substr($0, length(p) + 1) !~ /-/ { found = 1 } END { exit !found }' \
+	${HPC_PREFIX}/.world > /dev/null 2>&1
 }
 
 # build_hpc_module <module name> <module version>
@@ -345,12 +331,12 @@ build_hpc_module()
 	# 目标模块完全匹配才不安装，非目标模快，模块名匹配就跳过
 	if [ "${module}" != "${HPC_MODULE}" ]
 	then
-	    if (search_world ${HPC_COMPILER}-${HPC_MPI}-${module})
+	    if search_world ${HPC_COMPILER}-${HPC_MPI}-${module}
 	    then
                 continue 
 	    fi
         else
-	    if (search_world ${HPC_COMPILER}-${HPC_MPI}-${module}-${MODULE_VERSION})
+	    if search_world ${HPC_COMPILER}-${HPC_MPI}-${module} ${MODULE_VERSION}
 	    then
                 return
 	    fi
@@ -373,55 +359,31 @@ build_hpc_module()
 	then
 	    unset_compiler_env
 	fi
-	download_$(echo ${module} | tr '-' '_') >> ${HPC_BUILD_LOG} 2>&1 && \
-	    install_$(echo ${module} | tr '-' '_') >> ${HPC_BUILD_LOG} 2>&1 
-	if [ $? -eq 0 ] 
+	# A module that fails stops the build with a non-zero exit status (a module may also exit
+	# by itself); nothing is recorded in .world for it, so a rerun builds it again.
+	if ! { download_$(echo ${module} | tr '-' '_') >> ${HPC_BUILD_LOG} 2>&1 && \
+	    install_$(echo ${module} | tr '-' '_') >> ${HPC_BUILD_LOG} 2>&1; }
 	then
-	    # Intel MPI only avaiable on X86_64(Intel) and AMD64 platforms
-	    if [ "${SARCH}" == "aarch64" ]
-	    then
-		available_mpis="openmpi mpich mvapich nvidiampi"
-	    else
-		available_mpis="openmpi mpich intelmpi mvapich nvidiampi"
-	    fi
+	    echo "ERROR: $(date) building ${HPC_COMPILER}-${HPC_MPI}-${module}-${MODULE_VERSION} failed; see ${HPC_BUILD_LOG}" | tee -a ${HPC_BUILD_LOG} 1>&2
+	    exit 1
+	fi
+	update_world ${HPC_COMPILER}-${HPC_MPI}-${module}-${MODULE_VERSION}
+	if [ ${module} != "compiler" ]
+	then
+	    record_build_info ${module}-${MODULE_VERSION}
+	fi
 
-	    if [ ${module} == "compiler" ]
-	    then
-		for every_mpi in ${available_mpis}
-		do
-		    case "${HPC_COMPILER}" in
-			"armgcc"|"armclang")
-			    # armgcc and armclang are shipped by one package, mark both installed
-			    update_world armclang-${every_mpi}-${module}-${MODULE_VERSION}
-			    update_world armgcc-${every_mpi}-${module}-${MODULE_VERSION}
-			    ;;
-			"icc"|"icx")
-			    # icc and icx are shipped by one package, mark both installed
-			    update_world icc-${every_mpi}-${module}-${MODULE_VERSION}
-			    update_world icx-${every_mpi}-${module}-${MODULE_VERSION}
-			    ;;
-			*)
-			    update_world ${HPC_COMPILER}-${every_mpi}-${module}-${MODULE_VERSION}
-			    ;;
-		    esac
-		done
-	    else
-		update_world ${HPC_COMPILER}-${HPC_MPI}-${module}-${MODULE_VERSION}
-		record_build_info ${module}-${MODULE_VERSION}
-	    fi
-	
-	    if [ -f ../scripts/submit_${module}_template.sbatch ] || [ -f ../scripts/submit_${module}_${SARCH}_template.sbatch ]
-	    then 
-		install_module_script sbatch
-	    elif [ -f ../scripts/submit_${module}_template.sh ] || [ -f ../scripts/submit_${module}_${SARCH}_template.sh ]
-	    then
-		install_module_script sh
-	    fi
+	if [ -f ../scripts/submit_${module}_template.sbatch ] || [ -f ../scripts/submit_${module}_${SARCH}_template.sbatch ]
+	then 
+	    install_module_script sbatch
+	elif [ -f ../scripts/submit_${module}_template.sh ] || [ -f ../scripts/submit_${module}_${SARCH}_template.sh ]
+	then
+	    install_module_script sh
+	fi
 
-	    if [ -f ../scripts/${module}_env.sh ]
-	    then
-		sudo install -m 755 -D -t ${PREFIX}/scripts ../scripts/${module}_env.sh
-	    fi
+	if [ -f ../scripts/${module}_env.sh ]
+	then
+	    sudo install -m 755 -D -t ${PREFIX}/scripts ../scripts/${module}_env.sh
 	fi
 
 	if [ "${DISABLE_COMPILER_ENV}" == "true" ]
@@ -473,19 +435,21 @@ install_module_script()
 	install_rendered_script ../scripts/submit_${module}_template.${1} ${PREFIX}/scripts/submit_${module}.${1} || exit 1
     fi
 }
-check_and_uninstall_gcc10()
+# The WRF stack builds jasper, HDF5 and NetCDF-Fortran with CMake; take it from the system
+# packages (installed with the compiler module) instead of building it from source.
+check_cmake()
 {
-    if [ ${GCC10_INSTALLED} -eq 1 ] && ([ "${HPC_COMPILER}" == "clang" ] ||  [ "${HPC_COMPILER}" == "armclang" ] || [ "${HPC_COMPILER}" == "amdclang" ])
+    local v
+    if ! command -v cmake > /dev/null 2>&1 && command -v dnf > /dev/null 2>&1
     then
-	sudo rpm -e --nodeps gcc10
+	# a node that did not install the compiler module itself (a resumed build)
+	sudo dnf -y install cmake >> ${HPC_BUILD_LOG} 2>&1
     fi
-}
-
-check_and_install_gcc10()
-{
-    if [ ${GCC10_INSTALLED} -eq 1 ] && ([ "${HPC_COMPILER}" == "clang" ] ||  [ "${HPC_COMPILER}" == "armclang" ] || [ "${HPC_COMPILER}" == "amdclang" ])
+    v=$(cmake --version 2>/dev/null | awk 'NR == 1 {print $3}')
+    if [ -z "${v}" ] || [ "$(printf '%s\n' 3.18 "${v}" | sort -V | head -n1)" != "3.18" ]
     then
-	sudo yum install -y gcc10
+	echo "ERROR: CMake 3.18 or later is needed (found ${v:-none}); install it from the system packages (dnf -y install cmake)" | tee -a ${HPC_BUILD_LOG}
+	exit 1
     fi
 }
 
@@ -498,25 +462,22 @@ main()
     fi
 
     SARCH=$(arch)
-    #if [ "${SARCH}" == "x86_64" ] && (sudo dmidecode -t processor | grep AMD > /dev/null)
-    if [ "${SARCH}" == "x86_64" ] && (grep AMD /proc/cpuinfo > /dev/null)
+    if [ "${SARCH}" != "aarch64" ]
     then
-	SARCH=amd64
+	echo "ERROR: this builder only builds on aarch64 (AWS Graviton); this host is ${SARCH}"
+	exit 1
     fi
 
     HPC_PREFIX="${PREFIX}/${SARCH}"
     check_prefix_filesystem
     sudo mkdir -p ${HPC_PREFIX}
 
-    get_compiler
     sudo mkdir -p ${HPC_PREFIX}/${HPC_COMPILER}/${HPC_MPI}
     list_installed_module
 
     check_os_version
 
     WORKDIR=hpc_build
-    GCC10_INSTALLED=0
-    rpm -q gcc10 > /dev/null 2>&1 && GCC10_INSTALLED=1
     HPC_BUILD_LOG="$(pwd)/${WORKDIR}/.hpc_build-${SARCH}-${HPC_COMPILER}-${HPC_MPI}.log"
 
     change_workdir
@@ -524,14 +485,9 @@ main()
     seed_source_cache
 
     install_sys_scripts
- 
-    check_and_uninstall_gcc10
 
     # to build the packages in the same host, the first part of the TARGET much compatible(identical)
     HPC_TARGET=$(arch)-bing-linux
-    #HPC_HOST=$(gcc -dumpmachine)
-    #HPC_BUILD=${HPC_HOST}
-    #HPC_TARGET=$(gcc -### 2>&1 | grep "^Target:" | awk '{print $2}')
     # **************************************
 
     TARGET_MODULE_VERSION=${MODULE_VERSION}
@@ -540,21 +496,9 @@ main()
 	build_hpc_module compiler ${MODULE_VERSION}
     else
 	MODULES=$(grep "^${HPC_COMPILER}-${HPC_MPI}:.*${HPC_MODULE}$" ../modules/modules.dep | head -n1 | awk -F':' '{print $NF}')
-	# the HPC_HOST_TARGET is not set yet, set if for install/building compilers
-	if [ ! -f /usr/bin/gcc ]
-	then
-            echo "zzz *** $(date) *** Install system gcc to identify target machine"  | tee -a ${HPC_BUILD_LOG}
-	    sudo yum install -y gcc >> ${HPC_BUILD_LOG} 2>&1 || sudo dnf -y install gcc >> ${HPC_BUILD_LOG} 2>&1 || sudo apt-get install -y gcc >> ${HPC_BUILD_LOG} 2>&1
-	fi
-	export HPC_HOST_TARGET=$(/usr/bin/gcc -dumpmachine)
 	build_hpc_module compiler
 
-	# Redhat|Centos|Oracle|Amazon|Alibaba Clould Linux's cmake is too old, install a new version
-	if [ ! -f ${HPC_PREFIX}/${HPC_COMPILER}/${HPC_MPI}/bin/cmake ]
-	then
-            echo "zzz *** $(date) *** Upgrade cmake ..."
-	    build_cmake >> ${HPC_BUILD_LOG} 2>&1
-	fi
+	check_cmake
 
 	source ../scripts/compiler.sh
 	set_compiler_env
@@ -574,8 +518,6 @@ main()
 
 	build_hpc_module ${MODULES} ${TARGET_MODULE_VERSION}
     fi
-
-    check_and_install_gcc10
 }
 
 list_installed_module()
@@ -589,18 +531,18 @@ list_installed_module()
 
 hpc_builder_help()
 {
-    echo "Usage: hpc_build.sh [-p PREFIX] [-c COMPILER] [-m MODULE] [-i MPI] [-M MOD_VERSION] [-l] [-L]"
+    echo "Usage: hpc_build.sh [-p PREFIX] [-c armgcc] [-m MODULE] [-i openmpi] [-M MOD_VERSION] [-l] [-L]"
     echo "Description:"
     echo "  -p PREFIX"
-    echo "     specify installation prefix(default ${PREFIX})"
+    echo "     installation prefix, an absolute path of letters, digits and ._/- (default ${PREFIX})"
     echo "  -c COMPILER"
-    echo "     specify HPC compilers(icc|icx|amdclang|armgcc|armclang|gcc|clang|nvc, default vendor's)"
+    echo "     armgcc only (Arm Compiler for Linux, the default on aarch64)"
     echo "  -i MPI"
-    echo "     specify mpi(supported MPIs: openmpi|intelmpi|mpich|mvapich|nvidiampi, default=openmpi)"
+    echo "     openmpi only (the default)"
     echo "  -m MODULE"
     echo "     specify module(default compiler)"
     echo "  -M MODULE_VERSION"
-    echo "     specify module version"
+    echo "     specify module version (letters, digits and ._-)"
     echo "  -l"
     echo "     list all available modules"
     echo "  -L"
@@ -610,21 +552,66 @@ hpc_builder_help()
     echo "Environment:"
     echo "  HPC_CPU_TARGET=native|neoverse-v1|neoverse-v2   aarch64 -mcpu target (default native)"
     echo "  HPC_OPT_PROFILE=ieee|fast  WRF/WRFDA flags on aarch64 GNU: -O3 -mcpu (default) or -Ofast + ArmPL (needs ulimit -s unlimited)"
-    echo "  HPC_SRC_CACHE=<dir>        source archives to use instead of downloading"
+    echo "  HPC_SRC_CACHE=<dir>        source archives to use instead of downloading (absolute path)"
     echo "  HPC_SRC_S3=s3://bucket/p   copy the archives in modules/sources.lock from this prefix into HPC_SRC_CACHE first"
     echo "  HPC_UNPINNED_SOURCES=\"<name> ...\"  archives (or noahmp-<ver>, git) allowed without a sha256 pin"
     echo "  HPC_SYSTEM_UPDATE=1        run dnf/yum update before installing packages (off by default)"
     echo "  HPC_ALLOW_LOCAL_PREFIX=1   allow a PREFIX under /fsx when /fsx is not FSx for Lustre"
-    exit -1
+    exit 2
+}
+
+# Values that end up in commands run with sudo, in sed expressions that render root-owned
+# scripts, or in file names under PREFIX are checked here, before anything runs.
+arg_error()
+{
+    echo "ERROR: $*" 1>&2
+    exit 1
+}
+
+# absolute path of letters, digits and ._/- without ".." components
+valid_path()
+{
+    [[ "${1}" =~ ^/[A-Za-z0-9._/-]+$ ]] && [[ ! "/${1}/" =~ /\.\./ ]]
+}
+
+valid_version()
+{
+    [[ "${1}" =~ ^[A-Za-z0-9._-]+$ ]]
+}
+
+check_arguments()
+{
+    valid_path "${PREFIX}" || arg_error "-p ${PREFIX}: PREFIX must be an absolute path of letters, digits and ._/- without '..'"
+    if [ -n "${MODULE_VERSION}" ]
+    then
+	valid_version "${MODULE_VERSION}" || arg_error "-M ${MODULE_VERSION}: a module version is letters, digits and ._-"
+    fi
+    [ "${HPC_COMPILER}" == "armgcc" ] || arg_error "-c ${HPC_COMPILER}: only armgcc (Arm Compiler for Linux) is supported"
+    [ "${HPC_MPI}" == "openmpi" ] || arg_error "-i ${HPC_MPI}: only openmpi is supported"
+    [[ "${HPC_CPU_TARGET}" =~ ^(native|neoverse-[a-z0-9]+)$ ]] || arg_error "HPC_CPU_TARGET=${HPC_CPU_TARGET}: use native or neoverse-<core> (for example neoverse-v2)"
+    if [ -n "${HPC_SRC_S3}" ]
+    then
+	[[ "${HPC_SRC_S3}" =~ ^s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9](/[A-Za-z0-9._/=+-]*)?$ ]] || \
+	    arg_error "HPC_SRC_S3=${HPC_SRC_S3}: expected s3://<bucket>[/<prefix>] (letters, digits and ._/=+- in the prefix)"
+    fi
+    if [ -n "${HPC_SRC_CACHE}" ]
+    then
+	valid_path "${HPC_SRC_CACHE}" || arg_error "HPC_SRC_CACHE=${HPC_SRC_CACHE}: must be an absolute path of letters, digits and ._/- without '..'"
+    fi
+    # WRF version seen by the WPS/WRFDA modules (scripts/build-wrf-stack.sh sets it)
+    if [ -n "${HPC_WRF_VERSION}" ]
+    then
+	valid_version "${HPC_WRF_VERSION}" || arg_error "HPC_WRF_VERSION=${HPC_WRF_VERSION}: a version is letters, digits and ._-"
+    fi
 }
 
 # default settings
 PREFIX=/fsx
+HPC_COMPILER=armgcc
 HPC_MPI=openmpi
 LIST_MODULE=0
 LIST_INSTALLED=0
 HPC_MODULE=compiler
-HPC_USE_VENDOR_COMPILER=true
 # -mcpu value for aarch64 builds. "native" tunes for the build host; set the oldest Graviton
 # generation the binaries must run on when compute nodes differ from the build host
 # (neoverse-v1: Graviton3/3E, neoverse-v2: Graviton4).
@@ -639,23 +626,10 @@ case "${HPC_OPT_PROFILE}" in
     *) echo "HPC_OPT_PROFILE must be ieee or fast, got ${HPC_OPT_PROFILE}"; exit 1 ;;
 esac
 
-# enable parallel compiling
-MEM_IN_GB=$(($(cat /proc/meminfo | grep "^MemTotal:" | awk '{print $2}') / 1024 / 1024))
-MEMPERCORE=$((${MEM_IN_GB} / $(nproc)))
-if [ ${MEMPERCORE} -gt 2 ]
-then
-    export MAKEFLAGS="-j $(nproc)"
-elif [ ${MEMPERCORE} -gt 1 ]
-then
-    export MAKEFLAGS="-j $(($(nproc) / 2))"
-else
-    export MAKEFLAGS="-j $((${MEM_IN_GB} / 4))"
-fi
-
 while getopts 'p:c:m:M:i:lLh' OPT; do
     case $OPT in
         p) PREFIX="$OPTARG";;
-	c) HPC_USE_VENDOR_COMPILER=false; HPC_COMPILER="$OPTARG";;
+	c) HPC_COMPILER="$OPTARG";;
         i) HPC_MPI="$OPTARG";;
         m) HPC_MODULE="$OPTARG"
 	   # the module name becomes file names and is sourced: only names of shipped modules
@@ -673,13 +647,23 @@ while getopts 'p:c:m:M:i:lLh' OPT; do
     esac
 done
 
-if [ "${HPC_MPI}" != "openmpi" ] && [ "${HPC_MPI}" != "mpich" ] && [ "${HPC_MPI}" != "intelmpi" ] && [ "${HPC_MPI}" != "mvapich" ] && [ "${HPC_MPI}" != "nvidiampi" ]
-then
-    HPC_MPI=openmpi
-fi
+check_arguments
 
 export HPC_MPI
 export HPC_COMPILER
+
+# enable parallel compiling
+MEM_IN_GB=$(($(cat /proc/meminfo | grep "^MemTotal:" | awk '{print $2}') / 1024 / 1024))
+MEMPERCORE=$((${MEM_IN_GB} / $(nproc)))
+if [ ${MEMPERCORE} -gt 2 ]
+then
+    export MAKEFLAGS="-j $(nproc)"
+elif [ ${MEMPERCORE} -gt 1 ]
+then
+    export MAKEFLAGS="-j $(($(nproc) / 2))"
+else
+    export MAKEFLAGS="-j $((${MEM_IN_GB} / 4))"
+fi
 
 main
  
@@ -740,3 +724,4 @@ main
 # * Version 9.1 * Support build VASP on Aarch64(with new module scalapack) and update Intel compiler to 2022.4, AMD compiler to 4.0.0
 # * Version 10.0 * Refactor the application to support various MPI implementations, all new program are installed into ${HPC_PREFIX}/${HPC_COMPILER}/${HPC_MPI} now
 # * Version 11.0 * Amazon Linux 2023 + FSx for Lustre: no system update by default, refuse a local /fsx prefix, source cache (HPC_SRC_CACHE/HPC_SRC_S3) with sha256 checks, HPC_CPU_TARGET, WRF/WPS/WRFDA 4.6.0, new OBSGRID module
+# * Version 12.0 * aarch64 + Arm Compiler for Linux (armgcc) + Open MPI only: other compilers, MPIs and the cmake build removed; arguments checked before use; exact .world lookups; a failed module fails the build

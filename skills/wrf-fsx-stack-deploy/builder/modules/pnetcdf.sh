@@ -74,7 +74,7 @@ install_pnetcdf()
 	    #--target=${HPC_TARGET} \
     ../configure --prefix=${HPC_PREFIX}/${HPC_COMPILER}/${HPC_MPI} \
 	    --enable-fortran \
-            --enable-shared && fix_clang_ld 
+            --enable-shared
     make && \
 	sudo --preserve-env=PATH,LD_LIBRARY_PATH,CC,CXX,F77,FC,AR,RANLIB env make install && \
 	cd ../.. && \

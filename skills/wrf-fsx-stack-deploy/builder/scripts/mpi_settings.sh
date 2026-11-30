@@ -19,95 +19,31 @@ hpc_mpi_root_optin()
     fi
 }
 
+# Open MPI is the only MPI of the stack.
 hpc_enable_rdma()
 {
-    #export FI_EFA_USE_DEVICE_RDMA=1
-    #export OMPI_MCA_pml=ob1
-    #export OMPI_MCA_btl=tcp,vader,self
-    #export OMPI_MCA_pml=ob1
-    #export OMPI_MCA_btl=tcp,vader,self
-
-    case ${HPC_MPI} in
-	"intelmpi")
-	    export I_MPI_FABRICS=ofi
-	    export I_MPI_OFI_PROVIDER=${1}
-	    #export I_MPI_FABRICS="shm:ofi"
-	    ;;
-	"openmpi"|"nvidiampi")
-	    # more details see: ompi_info
-	    hpc_mpi_root_optin
-	    export OMPI_MCA_mtl=ofi
-	    export OMPI_MCA_pml=cm
-	    export OMPI_MCA_mtl_ofi_provider_include=${1}
-	    ;;
-	"mpich")
-	    export FI_PROVIDER=${1}
-	    ;;
-	"mvapich")
-	    export FI_PROVIDER=${1}
-	    ;;
-	*)
-	    echo "Unsupported MPI"
-	    ;;
-    esac
+    # more details see: ompi_info
+    hpc_mpi_root_optin
+    export OMPI_MCA_mtl=ofi
+    export OMPI_MCA_pml=cm
+    export OMPI_MCA_mtl_ofi_provider_include=${1}
 }
 
 hpc_set_mpi()
 {
-    case ${HPC_MPI} in
-	"intelmpi")
-	    return
-	    #export I_MPI_FABRICS=ofi
-	    #export I_MPI_OFI_PROVIDER=tcp
-	    ;;
-	"openmpi"|"nvidiampi")
-	    # more details see: ompi_info
-	    hpc_mpi_root_optin
-	    export OMPI_MCA_btl=tcp,vader,self
-	    export OMPI_MCA_pml=ob1
-	    ;;
-	"mpich")
-	    export FI_PROVIDER=tcp
-	    ;;
-	"mvapich")
-	    export FI_PROVIDER=tcp
-	    ;;
-	*)
-	    echo "Unsupported MPI"
-	    ;;
-    esac
+    # more details see: ompi_info
+    hpc_mpi_root_optin
+    export OMPI_MCA_btl=tcp,vader,self
+    export OMPI_MCA_pml=ob1
 }
 
-#Report bindings
-#    Intel MPI: -print-rank-map
-#    MVAPICH2: MV2_SHOW_CPU_BINDING=1
-#    OpenMPI: --report-bindings
+# Report bindings: mpirun --report-bindings
 hpc_enable_mpi_debug()
 {
-    case ${HPC_MPI} in
-	"intelmpi")
-	    export I_MPI_DEBUG=5
-	    export MPI_SHOW_BIND_OPTS="-print-rank-map"
-	    ;;
-	"openmpi"|"nvidiampi")
-	    export MPI_SHOW_BIND_OPTS="--report-bindings"
-	    export OMPI_MCA_pml_base_verbose=10
-	    export OMPI_MCA_mtl_base_verbose=10
-	    export OMPI_MCA_btl_base_verbose=10
-	    ;;
-	"mpich")
-	    # more details, see README.envvar
-	    export MPIR_CVAR_DEBUG_SUMMARY=1
-	    export HYDRA_TOPO_DEBUG=1
-	    ;;
-	"mvapich")
-	    export MV2_PSM_DEBUG=1
-	    export MV2_SHOW_CPU_BINDING=1
-	    ;;
-	*)
-	    echo "Unsupported MPI"
-	    ;;
-    esac
+    export MPI_SHOW_BIND_OPTS="--report-bindings"
+    export OMPI_MCA_pml_base_verbose=10
+    export OMPI_MCA_mtl_base_verbose=10
+    export OMPI_MCA_btl_base_verbose=10
 }
 
 # RDMA Detector

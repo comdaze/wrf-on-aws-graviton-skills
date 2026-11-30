@@ -22,6 +22,8 @@ metadata:
 ## 范围
 - 只针对：Graviton4（c8g）、ParallelCluster 官方 AL2023 arm64 AMI、FSx for Lustre 2.15 挂在 `/fsx`。
 - 编译引擎随 skill 提供，在 `builder/`（`hpc_build.sh`），说明和修改方法见 `builder/README.md`。
+  它只有一条编译路径：aarch64 + Arm Compiler for Linux 的 GNU 编译器（`armgcc`）+ Open MPI；
+  `-c`/`-i` 给其他值、或在非 aarch64 主机上运行都会直接报错退出。
 - 编译器、MPI、依赖库和程序全部装在 `/fsx/aarch64/` 下，节点本地不装任何东西。
 - 集群本身由 `wrf-pcluster-deploy` skill 负责；跑算例由 `wrf-run` skill 负责。
 
