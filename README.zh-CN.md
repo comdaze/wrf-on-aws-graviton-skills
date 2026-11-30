@@ -52,8 +52,8 @@ skill 采用 Agent Skills 格式（`SKILL.md` 加 `scripts/`、`references/`）�
   独立节点以 `nosuid,nodev` 挂载 `/fsx`；集群节点由 `node-bootstrap.sh` 在本次开机内重新挂载。
 - 节点设置 systemd-logind `RemoveIPC=no`，MPI 共享内存不会因登出被删（否则 EFA 作业可能卡住）。
 - 编译、运行和数据目录必须属于使用它的用户，且所在路径不能被其他用户改动。栈的 PREFIX 本身必须属于 root 且不能被组或其他用户写（没有粘滞位例外，1777 的 `/fsx` 请改用 `/fsx/wrf-stack/4.6.0` 这样的专用目录），往上每一级同样（可带粘滞位）；其下已有的构建路径（`scripts`、`aarch64`、`src-cache`、`log`、`spooler`）在编译前检查，`verify` 拒绝执行不安全的 `wrf_verify.sh`；会被读取或复制的目录树（skill 副本、算例数据、smoke 算例）不能有符号链接；
-  skill 副本（例如 `/fsx/src/wrf-skills`，放在 PREFIX 之外）只能属于 root 或编译用户；副本不是 git clone 时，编译还要求
-  `HPC_BUILDER_SHA256`（`package-skills.sh` 打印的 builder 摘要），不一致就拒绝；`package-skills.sh` 拒绝 skill 里的符号链接，外部文件不会被打进包；算例数据必须带 `stage-data.sh` 的标记，
+  skill 副本（例如 `/fsx/src/wrf-skills`，放在 PREFIX 之外）只能属于 root 或编译用户；编译还要求
+  `HPC_BUILDER_SHA256`（`package-skills.sh` 打印的 builder 摘要，git clone 也一样），不一致就拒绝；`package-skills.sh` 拒绝 skill 里的符号链接，外部文件不会被打进包；算例数据必须带 `stage-data.sh` 的标记，
   属于跑算例的用户或 root。
 
 ## 许可证

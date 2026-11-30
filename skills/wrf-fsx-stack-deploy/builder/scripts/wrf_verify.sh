@@ -442,9 +442,16 @@ safe_case_dir() {
     local d uid mode
     [[ -d "$1" && ! -L "$1" ]] || return 1
     d=$(cd "$1" && pwd -P) || return 1
+    local first=1
     while :; do
         read -r uid mode < <(stat -c '%u %A' -- "${d}" 2>/dev/null) || return 1
         [[ "${uid}" == 0 || "${uid}" == "$(id -u)" ]] || return 1
+        # the case directory itself may not be group/world writable even with the sticky bit
+        # (others could add entries that are copied and run); only directories above it may be
+        if (( first )); then
+            [[ "${mode:5:1}" != w && "${mode:8:1}" != w ]] || return 1
+            first=0
+        fi
         [[ ( "${mode:0:1}" == d && "${mode:9:1}" == t ) || ( "${mode:5:1}" != w && "${mode:8:1}" != w ) ]] || return 1
         [[ "${d}" == / ]] && break
         d=$(dirname -- "${d}")

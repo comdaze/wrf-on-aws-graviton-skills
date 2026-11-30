@@ -22,8 +22,8 @@
 #
 # Environment:
 #   HPC_BUILDER_DIR   builder directory, default ../builder next to this script
-#   HPC_BUILDER_SHA256  required unless the builder is a git checkout: the builder-sha256 printed by
-#                     package-skills.sh where the skills were packed; a copy that differs is refused
+#   HPC_BUILDER_SHA256  required: the builder-sha256 printed by package-skills.sh where the skills
+#                     were packed (or builder/README.md on a trusted clone); a copy that differs is refused
 #   PREFIX            install prefix, must be on FSx for Lustre (default /fsx)
 #   HPC_SRC_S3        s3:// source cache (China regions); needs AWS_REGION and S3 read access
 #   HPC_SRC_CACHE     local or FSx directory with the source archives instead of HPC_SRC_S3
@@ -224,13 +224,14 @@ preflight() {
     tree_sha=$(cd "${HPC_BUILDER_DIR}" && find . -path ./hpc_build -prune -o \( -type f -o -type l \) -print0 | LC_ALL=C sort -z |
         xargs -0 sha256sum | sha256sum | awk '{print $1}') || tree_sha=
     [[ "${tree_sha}" =~ ^[0-9a-f]{64}$ ]] || die "cannot compute the sha256 of ${HPC_BUILDER_DIR}"
-    # The builder runs with sudo rights: a copy unpacked from an archive must be the one that was
-    # packed, i.e. match the builder-sha256 package-skills.sh printed where the skills were packed.
-    if [[ -n "${HPC_BUILDER_SHA256:-}" ]]; then
-        [[ "${HPC_BUILDER_SHA256}" =~ ^[0-9a-f]{64}$ ]] || die "HPC_BUILDER_SHA256 must be 64 lowercase hex digits"
-        [[ "${tree_sha}" == "${HPC_BUILDER_SHA256}" ]] ||
-            die "the builder-sha256 of ${HPC_BUILDER_DIR} is ${tree_sha}, not HPC_BUILDER_SHA256=${HPC_BUILDER_SHA256}: this copy is not the one that was packed; unpack the archive again after checking its sha256"
-    fi
+    # The builder runs with sudo rights: it must be the tree the operator vouched for, i.e. match the
+    # builder-sha256 package-skills.sh printed where the skills were packed. Always required: the
+    # tree itself (a .git in it, for instance) cannot vouch for itself.
+    [[ -n "${HPC_BUILDER_SHA256:-}" ]] ||
+        die "set HPC_BUILDER_SHA256 to the builder-sha256 that package-skills.sh printed on the machine where the skills were packed (for a git clone, the value of the command in builder/README.md on a trusted clone); the builder runs with sudo rights"
+    [[ "${HPC_BUILDER_SHA256}" =~ ^[0-9a-f]{64}$ ]] || die "HPC_BUILDER_SHA256 must be 64 lowercase hex digits"
+    [[ "${tree_sha}" == "${HPC_BUILDER_SHA256}" ]] ||
+        die "the builder-sha256 of ${HPC_BUILDER_DIR} is ${tree_sha}, not HPC_BUILDER_SHA256=${HPC_BUILDER_SHA256}: this copy is not the one that was packed; unpack the archive again after checking its sha256"
     if git -C "${HPC_BUILDER_DIR}" rev-parse HEAD >/dev/null 2>&1; then
         [[ -z "$(git -C "${HPC_BUILDER_DIR}" status --porcelain -- .)" ]] ||
             die "${HPC_BUILDER_DIR} has uncommitted changes; commit them first so the build can be traced"
@@ -238,8 +239,6 @@ preflight() {
     else
         version=$(awk -F'"' '/^  version:/ {print $2; exit}' "${HPC_BUILDER_DIR}/../SKILL.md" 2>/dev/null)
         [[ -n "${version}" ]] || die "not a git checkout and no version in ${HPC_BUILDER_DIR}/../SKILL.md; install the skill from a release or a git clone"
-        [[ -n "${HPC_BUILDER_SHA256:-}" ]] ||
-            die "${HPC_BUILDER_DIR} is not a git checkout: set HPC_BUILDER_SHA256 to the builder-sha256 that package-skills.sh printed on the machine where the skills were packed (or build from a git clone)"
         BUILDER_COMMIT="skill-version=${version} builder-sha256=${tree_sha}"
         echo "builder ${HPC_BUILDER_DIR}: not a git checkout; skill ${version}, builder-sha256 ${tree_sha} matches HPC_BUILDER_SHA256" >&2
     fi

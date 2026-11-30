@@ -69,7 +69,7 @@ metadata:
 | `WRF_SKILL_SCRIPTS` | 在计算节点上编译时，提交前必须设 | 无，例如 `/fsx/src/wrf-skills/wrf-fsx-stack-deploy/scripts` | `build-on-compute.sbatch` |
 | `WRF_RUN_SCRIPTS` | 跑算例时，提交前必须设 | 无，例如 `/fsx/src/wrf-skills/wrf-run/scripts` | `matthew.sbatch`、`conus12km.sbatch` |
 | `HPC_SRC_S3` | 中国区编译时必须设 | 无（生成配置时 `--src-s3` 给同一个前缀） | `build-wrf-stack.sh` |
-| `HPC_BUILDER_SHA256` | 从 skill 包解压的副本编译时必须设（git clone 不需要） | 无，`package-skills.sh` 打印的 `builder-sha256` | `build-wrf-stack.sh`、`build-on-compute.sbatch` |
+| `HPC_BUILDER_SHA256` | 编译时必须设（git clone 也一样） | 无，`package-skills.sh` 打印的 `builder-sha256` | `build-wrf-stack.sh`、`build-on-compute.sbatch` |
 | `AWS_REGION` | 本机的所有 AWS 命令；节点上用 `HPC_SRC_S3` 编译时 | 无 | `fsx-precheck.sh`、`ssm-run.sh`、`build-wrf-stack.sh`、`pcluster` |
 
 ## 执行方式
@@ -163,7 +163,7 @@ tar -xzf /tmp/wrf-skills.tgz -C /fsx/src/wrf-skills --no-same-owner && chmod -R 
   ```bash
   export PREFIX=/fsx WRF_SKILL_SCRIPTS=/fsx/src/wrf-skills/wrf-fsx-stack-deploy/scripts
   export HPC_SRC_S3=s3://<bucket>/<src-prefix> AWS_REGION=<region>   # 中国区
-  export HPC_BUILDER_SHA256=<package-skills.sh 打印的 builder-sha256>   # 解压的副本必须设；不一致就拒绝编译
+  export HPC_BUILDER_SHA256=<package-skills.sh 打印的 builder-sha256>   # 必须设；不一致就拒绝编译
   sbatch --partition=<queue> $WRF_SKILL_SCRIPTS/build-on-compute.sbatch
   $WRF_SKILL_SCRIPTS/build-wrf-stack.sh status                          # 头节点上看进度
   ```

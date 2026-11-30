@@ -36,7 +36,7 @@ metadata:
 | FSx | 是 | 已有 FSx 的 ID，或者请用户确认新建（见 `references/fsx.md`） |
 | 编译位置 | 是 | 独立编译机，或集群某个队列的计算节点（见第 3 步） |
 | `HPC_SRC_S3` | 中国区必填 | 源码缓存的 S3 前缀 |
-| `HPC_BUILDER_SHA256` | skill 副本不是 git clone 时必填 | `package-skills.sh` 打包时打印的 `builder-sha256`；`build-wrf-stack.sh` 在编译前算出副本的值，不一致就拒绝（builder 以 sudo 权限运行） |
+| `HPC_BUILDER_SHA256` | 是 | `package-skills.sh` 打包时打印的 `builder-sha256`；`build-wrf-stack.sh` 在编译前算出副本的值，不一致就拒绝（builder 以 sudo 权限运行） |
 | `HPC_OPT_PROFILE` | 否 | 默认 `ieee`；`fast` 快约 3.5%，但作业必须 `ulimit -s unlimited` |
 | `PREFIX` | 否 | 默认 `/fsx`。PREFIX 本身必须属于 root、不能被组或其他用户写，**不接受粘滞位**；往上每一级目录同样，但可以带粘滞位。`/fsx` 是 1777 时不要用 `PREFIX=/fsx`，改用专用目录，例如 `/fsx/wrf-stack/4.6.0`，见第 5 步 |
 
@@ -87,7 +87,7 @@ metadata:
 ```bash
 export PREFIX=/fsx                                               # 默认值；非默认时每条命令都要带上
 export HPC_SRC_S3=s3://<bucket>/<prefix> AWS_REGION=<region>   # 中国区
-export HPC_BUILDER_SHA256=<builder-sha256>                       # 副本不是 git clone 时（package-skills.sh 打印）
+export HPC_BUILDER_SHA256=<builder-sha256>                       # 必填：package-skills.sh 打印的值
 scripts/build-wrf-stack.sh start      # 后台：wrf → wps → wrfda → obsgrid，然后自动验收
 scripts/build-wrf-stack.sh status     # 阶段、是否在运行、最近日志
 ```

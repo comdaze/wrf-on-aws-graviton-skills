@@ -13,8 +13,7 @@
 #
 # The archive has one top directory per skill. On the head node, after checking the sha256:
 #   mkdir -p /fsx/src/wrf-skills && tar -xzf wrf-skills.tgz -C /fsx/src/wrf-skills --no-same-owner
-# The builder-sha256 printed as well is what build-wrf-stack.sh requires in HPC_BUILDER_SHA256 for
-# a copy that is not a git checkout. Skill directories may be symlinks; links inside them are refused.
+# The builder-sha256 printed as well is what build-wrf-stack.sh requires in HPC_BUILDER_SHA256. Skill directories may be symlinks; links inside them are refused.
 set -Eeuo pipefail
 
 OUT=./wrf-skills.tgz

@@ -51,6 +51,9 @@ checked_data_dir() {
     local dir=$1 archive=$2 real bad
     [[ -d "${dir}" && ! -L "${dir}" ]] || { log "ERROR: ${dir} is missing or a symlink; run stage-data.sh stage" >&2; return 1; }
     real=$(cd "${dir}" && pwd -P) || return 1
+    # the data directory itself: no sticky-bit exception (others could still add entries to it)
+    [[ -z "$(find "${real}" -maxdepth 0 \( -perm -g+w -o -perm -o+w \) -print 2>/dev/null)" ]] ||
+        { log "ERROR: ${dir} is group/world writable (a sticky bit is not enough: others could add files); chmod go-w it or stage it again" >&2; return 1; }
     [[ -f "${real}/.staged-from" && ! -L "${real}/.staged-from" ]] &&
         grep -qxE "[0-9a-f]{64}  ${archive//./\\.}" "${real}/.staged-from" ||
         { log "ERROR: ${dir} has no .staged-from marker for ${archive}; stage it with stage-data.sh stage" >&2; return 1; }
