@@ -26,8 +26,90 @@ The skills are used in this order: deploy the cluster → build the software sta
 Without a cluster, a standalone build instance can build the stack onto FSx first.
 
 The skills follow the Agent Skills format (`SKILL.md` plus `scripts/` and `references/`) and work with Kiro,
-Claude Code and Codex; see `skills/wrf-fsx-stack-deploy/references/install.md`. The skill instructions and
-references are written in Chinese.
+Claude Code and Codex. The skill instructions and references are written in Chinese; prompts can be in English
+or Chinese.
+
+## Install the skills
+
+Install all three skills on the machine where your AI agent runs (your laptop or an admin instance), not on the
+cluster. When the cluster is up, `wrf-pcluster-deploy` packs the skills and copies them to `/fsx/src/wrf-skills`
+for the nodes.
+
+That machine needs:
+- an agent that supports Agent Skills: Kiro (IDE or CLI), Claude Code or Codex CLI;
+- AWS CLI v2 with credentials for the target account (the `aws-cn` partition for the China regions), see
+  `skills/wrf-pcluster-deploy/references/iam.md`;
+- Python 3.9 or later (the skill installs the `pcluster` CLI into a virtual environment) and git.
+
+Clone the repository and link the skills into the agent's skills directory. Links keep every agent on the
+current version after a `git pull`:
+
+```bash
+git clone git@github.com:comdaze/wrf-on-aws-graviton-skills.git ~/wrf-on-aws-graviton-skills
+REPO=~/wrf-on-aws-graviton-skills
+for d in ~/.kiro/skills ~/.claude/skills ~/.codex/skills; do   # keep the lines of the agents you use
+  mkdir -p "$d"
+  for s in wrf-pcluster-deploy wrf-fsx-stack-deploy wrf-run; do ln -sfn "$REPO/skills/$s" "$d/$s"; done
+done
+```
+
+| Agent | Skills directory (all projects) | Per project |
+|--|--|--|
+| Kiro (IDE and CLI) | `~/.kiro/skills/` | `.kiro/skills/` |
+| Claude Code | `~/.claude/skills/` | `.claude/skills/` |
+| Codex CLI | `~/.codex/skills/` | see `skills/wrf-fsx-stack-deploy/references/install.md` |
+
+- Install the three skills together and keep the directory names (`wrf-pcluster-deploy`, `wrf-fsx-stack-deploy`,
+  `wrf-run`): they refer to each other, and `package-skills.sh` looks for its two siblings next to it.
+- Check the format with `uvx --from skills-ref agentskills validate "$REPO/skills/wrf-run"` (likewise for the other two).
+- Start a new agent session after installing. The skills are picked up from what you ask; in Kiro and Claude Code
+  you can also call one directly, e.g. `/wrf-pcluster-deploy`.
+
+## Usage
+
+### Before you start
+
+Have these at hand; the agent asks for whatever is missing:
+- AWS profile and region.
+- An FSx for Lustre 2.15 file system (or confirm that a new one may be created), and a VPC with a head node subnet
+  and a compute subnet in the FSx's Availability Zone.
+- An S3 bucket and prefix for `node-bootstrap.sh` and the skills archive. In the China regions also the source
+  cache and the case data: they are downloaded once on a machine with fast access to the upstream sites (for
+  example an instance in a global region) and uploaded to S3; the agent runs `fetch_sources.sh --upload` and
+  `stage-data.sh fetch --upload` there.
+- The workload (single-node or multi-node jobs, how many nodes at most) and the network allowed to reach SSH on
+  the head node.
+
+The agent stops and asks before it creates anything that costs money (it lists instance types, node limits and
+the hourly cost ceiling first), before IAM or security group changes, and before deleting anything. A stack
+build takes about 75 minutes on a c8g.16xlarge; the agent runs it in the background and reports when asked.
+
+### Example prompts
+
+Replace the `<...>` values with your own.
+
+End to end:
+```text
+Use the wrf-pcluster-deploy, wrf-fsx-stack-deploy and wrf-run skills to set up WRF 4.6 on Graviton4 in
+cn-northwest-1 with AWS profile <profile>. Reuse FSx <fs-id> in VPC <vpc-id>. Workload: multi-node regional
+forecasts, at most 4 c8g.24xlarge nodes with EFA. S3 prefix s3://<bucket>/wrf. Allow SSH only from 10.0.0.0/16.
+Build the stack on a compute node into /fsx/wrf-stack/4.6.0, run the cluster and EFA acceptance, then run
+Hurricane Matthew. Ask me before every step that costs money.
+```
+
+One step at a time:
+
+| Step | Prompt |
+|--|--|
+| Check the FSx | `Check whether FSx <fs-id> can be mounted by a c8g cluster from subnet <subnet-id> with client security group <sg-id>.` |
+| Plan a cluster | `Plan a ParallelCluster cluster for WRF ensemble runs: single-node jobs, up to 8 at a time. Generate the configuration, dry-run it and show the hourly cost ceiling; wait for my go before creating it.` |
+| China source cache | `Prepare the source cache and the Matthew data for the China regions and upload them to s3://<bucket>/hpc-src and s3://<bucket>/wrf-data.` (on a machine outside China) |
+| Build the stack | `Build the WRF 4.6 stack on the small queue of cluster <cluster-name> into /fsx/wrf-stack/4.6.0, sources from s3://<bucket>/hpc-src, and run the acceptance check.` |
+| Progress | `How far is the stack build?` or `The acceptance check failed; find out why.` |
+| Validate | `Validate the cluster with Hurricane Matthew on the small queue.` |
+| Benchmark | `Run CONUS 12 km on 1, 2 and 4 nodes of the large queue and report time per step and scaling efficiency.` |
+| Your own case | `Write an sbatch script for the namelist.wps and namelist.input in s3://<bucket>/case1/ and run it on 2 nodes of the large queue.` |
+| Clean up | `Delete cluster <cluster-name> and keep the FSx.` |
 
 ## Test coverage
 

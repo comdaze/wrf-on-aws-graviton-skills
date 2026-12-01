@@ -24,8 +24,80 @@
 | `docs/benchmarks.md` | 实测结果：编译选项的速度和精度对比、多节点扩展 | — |
 三个 skill 的顺序：集群部署 → 在集群上编译软件栈 → 跑算例。还没有集群时，可以先用独立编译机把栈编到 FSx 上。
 
-skill 采用 Agent Skills 格式（`SKILL.md` 加 `scripts/`、`references/`），可在 Kiro、Claude Code、Codex 中使用，
-安装方法见 `skills/wrf-fsx-stack-deploy/references/install.md`。
+skill 采用 Agent Skills 格式（`SKILL.md` 加 `scripts/`、`references/`），可在 Kiro、Claude Code、Codex 中使用。
+skill 正文和参考文档是中文，提示词用中文或英文都可以。
+
+## 安装 skill
+
+三个 skill 装在运行 AI agent 的机器上（自己的笔记本或一台管理机），不用装到集群上。集群建好后，
+`wrf-pcluster-deploy` 会把 skill 打包，放到 FSx 的 `/fsx/src/wrf-skills` 给节点使用。
+
+这台机器需要：
+- 支持 Agent Skills 的 agent：Kiro（IDE 或 CLI）、Claude Code 或 Codex CLI；
+- AWS CLI v2，以及目标账号的凭证（中国区是 `aws-cn` 分区），所需权限见 `skills/wrf-pcluster-deploy/references/iam.md`；
+- Python 3.9 或更新版本（skill 会把 `pcluster` CLI 装进虚拟环境），以及 git。
+
+克隆仓库，把 skill 链接到 agent 的 skill 目录。用链接的好处是 `git pull` 之后各个 agent 都用上新版本：
+
+```bash
+git clone git@github.com:comdaze/wrf-on-aws-graviton-skills.git ~/wrf-on-aws-graviton-skills
+REPO=~/wrf-on-aws-graviton-skills
+for d in ~/.kiro/skills ~/.claude/skills ~/.codex/skills; do   # 只保留你用的 agent
+  mkdir -p "$d"
+  for s in wrf-pcluster-deploy wrf-fsx-stack-deploy wrf-run; do ln -sfn "$REPO/skills/$s" "$d/$s"; done
+done
+```
+
+| Agent | skill 目录（所有项目） | 只对一个项目 |
+|--|--|--|
+| Kiro（IDE 和 CLI） | `~/.kiro/skills/` | `.kiro/skills/` |
+| Claude Code | `~/.claude/skills/` | `.claude/skills/` |
+| Codex CLI | `~/.codex/skills/` | 见 `skills/wrf-fsx-stack-deploy/references/install.md` |
+
+- 三个 skill 要一起装，目录名保持不变（`wrf-pcluster-deploy`、`wrf-fsx-stack-deploy`、`wrf-run`）：它们互相引用，
+  `package-skills.sh` 也要在同级目录里找另外两个。
+- 格式校验：`uvx --from skills-ref agentskills validate "$REPO/skills/wrf-run"`（另外两个同样）。
+- 装好后新开一个 agent 会话。agent 会按你的问题自动选用 skill；在 Kiro 和 Claude Code 里也可以直接调用，例如 `/wrf-pcluster-deploy`。
+
+## 使用方法
+
+### 开始前准备
+
+准备好下面这些，缺什么 agent 会问：
+- AWS profile 和区域。
+- 一个 FSx for Lustre 2.15（或者同意新建），以及它所在的 VPC：一个头节点子网，一个和 FSx 同可用区的计算子网。
+- 一个 S3 桶和前缀，放 `node-bootstrap.sh` 和 skill 包。中国区还要放源码缓存和算例数据：在能快速访问上游网站的机器上（例如海外区域的实例）
+  下载一次再传到 S3，agent 会在那台机器上运行 `fetch_sources.sh --upload` 和 `stage-data.sh fetch --upload`。
+- 业务类型（单节点还是多节点作业、最多多少个节点），以及允许访问头节点 SSH 的网段。
+
+凡是会花钱的操作，agent 都会先停下来问你（先列出机型、节点上限和每小时费用上限）；改 IAM 或安全组、删除任何东西之前也会先问。
+在 c8g.16xlarge 上编一次软件栈约 75 分钟，agent 放在后台跑，你问进度时它再汇报。
+
+### 提示词示例
+
+把 `<...>` 换成你自己的值。
+
+端到端：
+```text
+用 wrf-pcluster-deploy、wrf-fsx-stack-deploy、wrf-run 这三个 skill，在宁夏区（cn-northwest-1，profile <profile>）
+部署跑 WRF 4.6 的 Graviton4 集群：复用 VPC <vpc-id> 里的 FSx <fs-id>；业务是多节点区域预报，最多 4 个带 EFA 的
+c8g.24xlarge 节点；S3 前缀 s3://<bucket>/wrf；SSH 只允许 10.0.0.0/16。集群建好后在计算节点上把软件栈编到
+/fsx/wrf-stack/4.6.0，做集群和 EFA 验收，再跑 Hurricane Matthew。每一步花钱的操作先问我。
+```
+
+分步：
+
+| 步骤 | 提示词 |
+|--|--|
+| 检查 FSx | `检查 FSx <fs-id> 能不能从子网 <subnet-id> 用客户端安全组 <sg-id> 给 c8g 集群挂载。` |
+| 规划集群 | `为 WRF 集合预报规划一个 ParallelCluster 集群：单节点作业，同时最多 8 个。生成配置并干跑，列出每小时费用上限，等我确认再创建。` |
+| 中国区源码和数据 | `准备中国区用的源码缓存和 Matthew 算例数据，分别上传到 s3://<bucket>/hpc-src 和 s3://<bucket>/wrf-data。`（在中国区以外的机器上） |
+| 编译软件栈 | `在集群 <cluster-name> 的 small 队列上把 WRF 4.6 软件栈编到 /fsx/wrf-stack/4.6.0，源码用 s3://<bucket>/hpc-src，编完验收。` |
+| 看进度 | `软件栈编到哪一步了？` 或 `验收失败了，帮我查原因。` |
+| 功能验证 | `在 small 队列上用 Hurricane Matthew 验证集群。` |
+| 性能测试 | `在 large 队列上跑 CONUS 12 km 的 1、2、4 节点，给出每步耗时和扩展效率。` |
+| 自己的算例 | `用 s3://<bucket>/case1/ 里的 namelist.wps 和 namelist.input 写一个 sbatch 脚本，在 large 队列的 2 个节点上跑。` |
+| 清理 | `删除集群 <cluster-name>，FSx 保留。` |
 
 ## 测试范围
 
