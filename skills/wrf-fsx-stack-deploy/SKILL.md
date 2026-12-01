@@ -4,7 +4,7 @@ description: >-
   Build and verify a shared WRF 4.6 stack (Arm compiler, Open MPI with EFA, HDF5, NetCDF,
   WRF, WPS, WRFDA, OBSGRID) on Amazon FSx for Lustre for AWS ParallelCluster clusters of
   AWS Graviton4 (c8g) nodes running Amazon Linux 2023, with the bundled build engine
-  (hpc_build.sh), including AWS China regions. Every node only mounts FSx at /fsx and sources /fsx/scripts/env.sh.
+  (hpc_build.sh), including AWS China regions. Every node only mounts FSx at /fsx and sources ${PREFIX}/scripts/env.sh (PREFIX a root-owned directory such as /fsx/wrf-stack/4.6.0).
   Use for WRF compilation or deployment on Graviton, WRF on FSx, hpc_build.sh, 存算分离, WRF 编译, WRF 部署, or acceptance checks of a WRF stack on a node.
   Not for x86, Amazon Linux 2, or stacks on local disks.
 license: MIT-0
@@ -13,7 +13,7 @@ compatibility: >-
   FSx for Lustre 2.15 file system, and a Graviton4 node with the ParallelCluster AL2023
   arm64 AMI where a sudo-capable regular user (ec2-user) runs the build.
 metadata:
-  version: "2.4.0"
+  version: "2.4.1"
   default-wrf-version: "4.6.0"
 ---
 
@@ -109,7 +109,7 @@ scripts/build-wrf-stack.sh status     # 阶段、是否在运行、最近日志
 - `FAILURES=0` 只说明环境正确；算例用 `wrf-run` skill 的 Matthew 公开算例补测，没跑的项目如实报 NOT_VERIFIED。
 
 ## 交付和汇报
-- 用户使用方式：`source /fsx/scripts/env.sh 0 0`，WRF 在 `/fsx/aarch64/armgcc/openmpi/WRF-4.6.0`，WPS 在其下 `WPS-4.6.0`，WRFDA 在 `/fsx/aarch64/armgcc/openmpi/WRFDA-4.6.0`。
+- 用户使用方式：`source ${PREFIX}/scripts/env.sh 0 0`，WRF 在 `${PREFIX}/aarch64/armgcc/openmpi/WRF-4.6.0`，WPS 在其下 `WPS-4.6.0`，WRFDA 在 `${PREFIX}/aarch64/armgcc/openmpi/WRFDA-4.6.0`（例如 `PREFIX=/fsx/wrf-stack/4.6.0`）。
 - 汇报：`builder-sha256` 和 skill 版本（编译日志第一行）、编译选项（`HPC_CPU_TARGET`、`HPC_OPT_PROFILE`）、验收报告路径和 PASS/FAIL、仍在计费的资源。
 
 ## 参考文件
