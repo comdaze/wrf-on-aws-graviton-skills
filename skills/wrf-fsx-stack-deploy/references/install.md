@@ -19,12 +19,13 @@ wrf-fsx-stack-deploy/
 | Cursor | `~/.cursor/skills/` | `.cursor/skills/` |
 
 ## 安装方法
-用软链接，这样仓库更新后各工具会同时生效：
+把三个 skill 链接到你所用工具的 skill 目录（见上表），这样仓库 `git pull` 后就会生效：
 ```bash
-REPO=~/Workspaces/wrf-on-aws-graviton-skills   # git clone git@github.com:comdaze/wrf-on-aws-graviton-skills.git
-for d in ~/.kiro/skills ~/.claude/skills ~/.codex/skills; do
-  mkdir -p "$d"
-  for s in wrf-fsx-stack-deploy wrf-pcluster-deploy wrf-run; do ln -sfn "$REPO/skills/$s" "$d/$s"; done
+git clone git@github.com:comdaze/wrf-on-aws-graviton-skills.git ~/wrf-on-aws-graviton-skills
+SKILLS_HOME=~/.kiro/skills      # Claude Code 用 ~/.claude/skills，Codex CLI 用 ~/.codex/skills
+mkdir -p "$SKILLS_HOME"
+for s in wrf-pcluster-deploy wrf-fsx-stack-deploy wrf-run; do
+  ln -sfn ~/wrf-on-aws-graviton-skills/skills/$s "$SKILLS_HOME/$s"
 done
 ```
 Kiro IDE 也可以在 Agent Steering & Skills 面板中，从 GitHub 或 GitLab 仓库 URL 导入。URL 要指向 skill 子目录，不能是仓库根目录。

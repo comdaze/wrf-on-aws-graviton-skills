@@ -41,17 +41,7 @@ That machine needs:
   `skills/wrf-pcluster-deploy/references/iam.md`;
 - Python 3.9 or later (the skill installs the `pcluster` CLI into a virtual environment) and git.
 
-Clone the repository and link the skills into the agent's skills directory. Links keep every agent on the
-current version after a `git pull`:
-
-```bash
-git clone git@github.com:comdaze/wrf-on-aws-graviton-skills.git ~/wrf-on-aws-graviton-skills
-REPO=~/wrf-on-aws-graviton-skills
-for d in ~/.kiro/skills ~/.claude/skills ~/.codex/skills; do   # keep the lines of the agents you use
-  mkdir -p "$d"
-  for s in wrf-pcluster-deploy wrf-fsx-stack-deploy wrf-run; do ln -sfn "$REPO/skills/$s" "$d/$s"; done
-done
-```
+Clone the repository and link the three skills into the skills directory of the agent you use:
 
 | Agent | Skills directory (all projects) | Per project |
 |--|--|--|
@@ -59,9 +49,20 @@ done
 | Claude Code | `~/.claude/skills/` | `.claude/skills/` |
 | Codex CLI | `~/.codex/skills/` | see `skills/wrf-fsx-stack-deploy/references/install.md` |
 
+```bash
+git clone git@github.com:comdaze/wrf-on-aws-graviton-skills.git ~/wrf-on-aws-graviton-skills
+SKILLS_HOME=~/.kiro/skills      # Claude Code: ~/.claude/skills, Codex CLI: ~/.codex/skills
+mkdir -p "$SKILLS_HOME"
+for s in wrf-pcluster-deploy wrf-fsx-stack-deploy wrf-run; do
+  ln -sfn ~/wrf-on-aws-graviton-skills/skills/$s "$SKILLS_HOME/$s"
+done
+```
+
+With links, a `git pull` in `~/wrf-on-aws-graviton-skills` updates the installed skills.
+
 - Install the three skills together and keep the directory names (`wrf-pcluster-deploy`, `wrf-fsx-stack-deploy`,
   `wrf-run`): they refer to each other, and `package-skills.sh` looks for its two siblings next to it.
-- Check the format with `uvx --from skills-ref agentskills validate "$REPO/skills/wrf-run"` (likewise for the other two).
+- Check the format with `uvx --from skills-ref agentskills validate ~/wrf-on-aws-graviton-skills/skills/wrf-run` (likewise for the other two).
 - Start a new agent session after installing. The skills are picked up from what you ask; in Kiro and Claude Code
   you can also call one directly, e.g. `/wrf-pcluster-deploy`.
 

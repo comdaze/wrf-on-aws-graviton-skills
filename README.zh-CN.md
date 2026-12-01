@@ -37,16 +37,7 @@ skill 正文和参考文档是中文，提示词用中文或英文都可以。
 - AWS CLI v2，以及目标账号的凭证（中国区是 `aws-cn` 分区），所需权限见 `skills/wrf-pcluster-deploy/references/iam.md`；
 - Python 3.9 或更新版本（skill 会把 `pcluster` CLI 装进虚拟环境），以及 git。
 
-克隆仓库，把 skill 链接到 agent 的 skill 目录。用链接的好处是 `git pull` 之后各个 agent 都用上新版本：
-
-```bash
-git clone git@github.com:comdaze/wrf-on-aws-graviton-skills.git ~/wrf-on-aws-graviton-skills
-REPO=~/wrf-on-aws-graviton-skills
-for d in ~/.kiro/skills ~/.claude/skills ~/.codex/skills; do   # 只保留你用的 agent
-  mkdir -p "$d"
-  for s in wrf-pcluster-deploy wrf-fsx-stack-deploy wrf-run; do ln -sfn "$REPO/skills/$s" "$d/$s"; done
-done
-```
+克隆仓库，把三个 skill 链接到你所用 agent 的 skill 目录：
 
 | Agent | skill 目录（所有项目） | 只对一个项目 |
 |--|--|--|
@@ -54,9 +45,20 @@ done
 | Claude Code | `~/.claude/skills/` | `.claude/skills/` |
 | Codex CLI | `~/.codex/skills/` | 见 `skills/wrf-fsx-stack-deploy/references/install.md` |
 
+```bash
+git clone git@github.com:comdaze/wrf-on-aws-graviton-skills.git ~/wrf-on-aws-graviton-skills
+SKILLS_HOME=~/.kiro/skills      # Claude Code 用 ~/.claude/skills，Codex CLI 用 ~/.codex/skills
+mkdir -p "$SKILLS_HOME"
+for s in wrf-pcluster-deploy wrf-fsx-stack-deploy wrf-run; do
+  ln -sfn ~/wrf-on-aws-graviton-skills/skills/$s "$SKILLS_HOME/$s"
+done
+```
+
+用链接安装，之后在 `~/wrf-on-aws-graviton-skills` 里 `git pull` 就能更新 skill。
+
 - 三个 skill 要一起装，目录名保持不变（`wrf-pcluster-deploy`、`wrf-fsx-stack-deploy`、`wrf-run`）：它们互相引用，
   `package-skills.sh` 也要在同级目录里找另外两个。
-- 格式校验：`uvx --from skills-ref agentskills validate "$REPO/skills/wrf-run"`（另外两个同样）。
+- 格式校验：`uvx --from skills-ref agentskills validate ~/wrf-on-aws-graviton-skills/skills/wrf-run`（另外两个同样）。
 - 装好后新开一个 agent 会话。agent 会按你的问题自动选用 skill；在 Kiro 和 Claude Code 里也可以直接调用，例如 `/wrf-pcluster-deploy`。
 
 ## 使用方法
